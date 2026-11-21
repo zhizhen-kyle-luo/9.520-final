@@ -6,108 +6,160 @@ OUT = sys.argv[1] if len(sys.argv) > 1 else 'runs'
 OPTS = ['sgd', 'adam', 'muon']
 NAME = {'sgd': 'SGD', 'adam': 'Adam', 'muon': 'Muon'}
 COLOR = {'sgd': 'tab:blue', 'adam': 'tab:orange', 'muon': 'tab:green'}
-MAX_MISMATCH = 0.03   # a target is used only if every run's save is within this many nats of it
+PAIR_COLOR = {('sgd', 'adam'): 'tab:purple', ('sgd', 'muon'): 'tab:brown', ('adam', 'muon'): 'black'}
+MAX_MISMATCH = 0.01   # a run is used at a target only if it has a save within this many nats of it (half a grid step)
+RANGE = (2.5, 1.25)   # loss range of the one test per optimizer pair, fixed before seeing the new runs
+ALPHA = 0.05 / 3      # 3 optimizer pairs; JS is the primary distance, top guess disagreement is descriptive
 LRS = json.load(open(f'{OUT}/lrs.json'))
+DEVICE = 'cuda' if torch.cuda.is_available() else 'cpu'
+x = np.array(LOSS_GRID); T = len(x)
 
 def load(o, which, s):
     path = f'{OUT}/{o}_lr{LRS[o][which]}_seed{s}'
     if not os.path.exists(path + '.json'): return None
-    return json.load(open(path + '.json')), torch.load(path + '_logprobs.pt', weights_only=True)
+    log = json.load(open(path + '.json'))
+    if log['diverged']: print('skipping diverged run', path); return None
+    return log, torch.load(path + '_logprobs.pt', weights_only=True)
 
 # a run is keyed (optimizer, 'best' or 'second', seed); missing runs are skipped so partial results can be plotted
 runs = {(o, w, s): r for o in OPTS for w, seeds in [('best', SEEDS), ('second', SEEDS_LR2)] for s in seeds
         if (r := load(o, w, s)) is not None}
-main = [k for k in runs if k[1] == 'best']
-seeds = sorted({k[2] for k in main if all((o, 'best', k[2]) in runs for o in OPTS)})
-print('runs loaded', len(runs), 'seeds with all three optimizers', seeds)
+keys = list(runs); R = len(keys)
+def group(o, w, seeds): return [keys.index((o, w, s)) for s in seeds]
+def common(*ows): return sorted(set.intersection(*[{k[2] for k in keys if k[:2] == ow} for ow in ows]))
+seeds = common(*[(o, 'best') for o in OPTS])
+print('runs loaded', R, 'seeds with all three optimizers', seeds)
+assert len(seeds) >= 2, 'need 2 seeds with all three optimizers'
 
-def js(a, b):
-    # jensen-shannon divergence in nats between next-token distributions, mean over held-out tokens
-    a, b = a.float(), b.float()
-    m = torch.logsumexp(torch.stack([a, b]), 0) - np.log(2)
-    return (0.5 * (a.exp() * (a - m)).sum(-1) + 0.5 * (b.exp() * (b - m)).sum(-1)).mean().item()
-def top1(a, b):
-    return (a.argmax(-1) != b.argmax(-1)).float().mean().item()
+# save[r, j] is the save of run r whose training loss is nearest to grid target j, on either side, or -1 if none is
+# within MAX_MISMATCH. nearest rather than first-below keeps the mismatch centred on 0 for every optimizer; a run
+# that never reached a target or jumped over it drops out there without removing the target for other runs
+save = np.full((R, T), -1); mism = np.full((R, T), np.nan)
+for r, k in enumerate(keys):
+    d = np.array(runs[k][0]['save_train'])[None] - x[:, None]      # T x saves
+    i = np.abs(d).argmin(1); m = d[np.arange(T), i]
+    ok = np.abs(m) <= MAX_MISMATCH; save[r, ok] = i[ok]; mism[r, ok] = m[ok]
 
-# keep targets every run reached with a save close to the target; early targets fail this for fast runs,
-# because muon can drop more than 0.1 nats in a single step there
-targets = []
-for j, t in enumerate(LOSS_GRID):
-    saves = [runs[k][0]['grid_save'][j] for k in runs]
-    if min(saves) < 0: continue
-    if max(t - runs[k][0]['save_train'][runs[k][0]['grid_save'][j]] for k in runs) <= MAX_MISMATCH: targets.append(j)
-print(f'targets used {len(targets)}, loss {LOSS_GRID[targets[0]]} to {LOSS_GRID[targets[-1]]}')
+def pairwise(P):
+    """js divergence (nats) and top guess disagreement between every two of the models in P [models, tokens, vocab],
+    mean over held-out tokens. log-probs are renormalised because they were stored as float16"""
+    P = P.float().log_softmax(-1); E = P.exp(); negent = (E * P).sum(-1); top = P.argmax(-1)
+    J = torch.zeros(len(P), len(P)); D1 = torch.zeros(len(P), len(P))
+    for a in range(len(P) - 1):
+        m = torch.logaddexp(P[a], P[a + 1:]) - np.log(2)
+        J[a, a + 1:] = (0.5 * (negent[a] + negent[a + 1:] - ((E[a] + E[a + 1:]) * m).sum(-1))).mean(-1)
+        D1[a, a + 1:] = (top[a] != top[a + 1:]).float().mean(-1)
+    return (J + J.T).numpy(), (D1 + D1.T).numpy()
 
-def at(k, j): return runs[k][1][runs[k][0]['grid_save'][j]]
+# D[metric][j] is the R x R distance matrix at target j, nan for runs without a matched save there
+# step[metric][r, j] is the distance between run r's own saves for targets j and j+1: how far one model moves in 0.02 nats
+D = {'js': np.full((T, R, R), np.nan), 'top1': np.full((T, R, R), np.nan)}
+step = {'js': np.full((R, T), np.nan), 'top1': np.full((R, T), np.nan)}
+def preds(r, i): return runs[keys[r]][1][i].flatten(0, 1).to(DEVICE)
+for j in range(T):
+    v = np.flatnonzero(save[:, j] >= 0)
+    if len(v) < 2: continue
+    for key, d in zip(D, pairwise(torch.stack([preds(r, save[r, j]) for r in v]))): D[key][j][np.ix_(v, v)] = d
+    for r in v:
+        if j + 1 < T and save[r, j + 1] > save[r, j]:
+            d = pairwise(torch.stack([preds(r, save[r, j]), preds(r, save[r, j + 1])]))
+            step['js'][r, j], step['top1'][r, j] = d[0][0, 1], d[1][0, 1]
 
-def mean_dist(f, j, pairs): return np.mean([f(at(a, j), at(b, j)) for a, b in pairs])
+def compare(D, A, B):
+    """do two groups of runs (A[i] and B[i] share seed i) differ beyond seed noise: once over RANGE, and where it starts
+    excess = mean distance across groups minus the average of the two within-group means, different-seed pairs only.
+    for js this estimates the squared distance between the groups' mean predictions, so it is 0 when the groups
+    differ only in how noisy they are. se is the delete-one-seed jackknife
+    seed i of both groups shares init and data order, so labels are swapped only inside seed pairs, all 2^n ways;
+    the all-swapped labelling equals the true one, so the smallest p is 2/2^n (7 seeds needed for 0.05/3)
+    p_mean tests the mean excess over RANGE. p_adj compares each target with the largest excess anywhere on the curve
+    under each swap, each target first divided by its spread over swaps so noisy targets do not set the bar; the
+    chance of any false positive along the curve is then at most the level used, which makes the onset a valid claim
+    onset is the first (highest loss) target with p_adj below ALPHA. requiring every later target to pass as well
+    was tried on synthetic curves and lost most real onsets, because seed noise grows as loss falls"""
+    n = len(A)
+    def sub(a, b): return D[:, a][:, :, b]
+    Q = (sub(A, B) + sub(B, A) - sub(A, A) - sub(B, B)) * (1 - np.eye(n))           # T x n x n
+    S = np.array(list(itertools.product([1, -1], repeat=n)))                        # 2^n x n, row 0 is the true labels
+    gaps = np.einsum('pa,tab,pb->tp', S, Q, S) / (2 * n * (n - 1))                  # T x 2^n
+    keep = 1 - np.eye(n)
+    jack = np.array([(Q * keep[i][:, None] * keep[i][None]).sum((1, 2)) for i in range(n)]) / max(2 * (n - 1) * (n - 2), 1)
+    if n < 3: jack[:] = np.nan   # no error bar from 2 seeds
+    ok = ~np.isnan(gaps[:, 0]); in_range = ok & (x <= RANGE[0]) & (x >= RANGE[1])
+    p_adj = np.full(T, np.nan); p_mean = onset = np.nan
+    if ok.any():
+        z = gaps[ok] / np.maximum(gaps[ok].std(1, keepdims=True), 1e-12)
+        p_adj[ok] = (z.max(0)[None] >= z[:, :1]).mean(1)
+        if (p_adj < ALPHA).any(): onset = x[np.argmax(p_adj < ALPHA)]
+    if in_range.any(): m = gaps[in_range].mean(0); p_mean = (m >= m[0]).mean()
+    return dict(excess=gaps[:, 0], se=np.sqrt((n - 1) / n * ((jack - jack.mean(0)) ** 2).sum(0)), jack=jack, n=n,
+                within=(sub(A, A) + sub(B, B)).sum((1, 2)) / (2 * n * (n - 1)), p_adj=p_adj, p_mean=p_mean, onset=onset,
+                mean=gaps[in_range, 0].mean() if in_range.any() else np.nan, in_range=in_range)
 
-def permutation_p(f, j, o1, o2):
-    """p-value that optimizers o1 and o2 differ beyond seed noise at grid target j
-    statistic is mean distance over different-seed pairs across optimizers minus mean over different-seed pairs
-    within an optimizer. seed k of both optimizers shares init and data, so labels are only swapped inside each
-    seed pair, over all 2^n swaps"""
-    ks = [(o1, 'best', s) for s in seeds] + [(o2, 'best', s) for s in seeds]
-    n = len(seeds)
-    D = np.zeros((2 * n, 2 * n))
-    for a, b in itertools.combinations(range(2 * n), 2): D[a, b] = D[b, a] = f(at(ks[a], j), at(ks[b], j))
-    seed_of = np.array(list(range(n)) * 2)
-    diff_seed = seed_of[:, None] != seed_of[None, :]
-    swaps = np.array(list(itertools.product([0, 1], repeat=n)), dtype=bool)   # 2^n x n
-    group = np.concatenate([swaps, ~swaps], axis=1)                            # 2^n x 2n, row 0 is the true labels
-    same = group[:, :, None] == group[:, None, :]
-    within = (D * (same & diff_seed)).sum((1, 2)) / (same & diff_seed).sum((1, 2))
-    between = (D * (~same & diff_seed)).sum((1, 2)) / (~same & diff_seed).sum((1, 2))
-    gap = between - within
-    return (gap >= gap[0]).mean()
-
-def curves(f):
-    """for one distance f, the curves plotted and printed: per optimizer pair the between mean, per optimizer the
-    within mean and the lr control mean, all over different-seed pairs only, plus the permutation p-values"""
-    c = {'between': {}, 'within': {}, 'lr': {}, 'p': {}}
+res = {}
+for key in D:
+    c = res[key] = {'opt': {}, 'lr': {}}
     for o1, o2 in itertools.combinations(OPTS, 2):
-        pairs = [((o1, 'best', a), (o2, 'best', b)) for a in seeds for b in seeds if a != b]
-        c['between'][o1, o2] = [mean_dist(f, j, pairs) for j in targets]
-        c['p'][o1, o2] = [permutation_p(f, j, o1, o2) for j in targets]
-    for o in OPTS:
-        c['within'][o] = [mean_dist(f, j, [((o, 'best', a), (o, 'best', b)) for a, b in itertools.combinations(seeds, 2)])
-                          for j in targets]
-        lr_pairs = [((o, 'best', a), (o, 'second', b)) for a in SEEDS_LR2 for b in SEEDS_LR2
-                    if a != b and (o, 'second', b) in runs and (o, 'best', a) in runs]
-        if lr_pairs: c['lr'][o] = [mean_dist(f, j, lr_pairs) for j in targets]
-    return c
+        c['opt'][o1, o2] = compare(D[key], group(o1, 'best', seeds), group(o2, 'best', seeds))
+    for o in OPTS:   # lr control: the same comparison between one optimizer's two learning rates
+        s2 = common((o, 'best'), (o, 'second'))
+        if len(s2) >= 2: c['lr'][o] = compare(D[key], group(o, 'best', s2), group(o, 'second', s2))
 
-x = [LOSS_GRID[j] for j in targets]
-res = {'js': curves(js), 'top1': curves(top1)}
-
+def mean_runs(a, o):
+    a = a[group(o, 'best', seeds)]; n = (~np.isnan(a)).sum(0)
+    return np.where(n > 0, np.nansum(a, 0) / np.maximum(n, 1), np.nan)
 # drawn at printed size (full page width, 7 in) so text is not shrunk in the pdf
-plt.rcParams.update({'font.size': 9, 'axes.titlesize': 9, 'legend.fontsize': 8})
-fig, ax = plt.subplots(1, 3, figsize=(7.2, 2.9))
-for k in main:
+plt.rcParams.update({'font.size': 8, 'axes.titlesize': 8, 'legend.fontsize': 6})
+fig, ax = plt.subplots(1, 4, figsize=(7.2, 2.6))
+for k in keys:
+    if k[1] != 'best': continue
     log = runs[k][0]
     ax[0].plot(log['step'], log['train'], color=COLOR[k[0]], lw=0.6, label=NAME[k[0]] if k[2] == seeds[0] else None)
     ax[0].plot(log['step'], log['val'], color=COLOR[k[0]], ls='--', lw=0.6, alpha=0.5)
-ax[0].set(xlabel='step', ylabel='loss (nats)', title='(a) loss', ylim=(0, 4.3)); ax[0].legend()
-for a, (key, title) in zip(ax[1:], [('js', '(b) JS divergence (nats)'), ('top1', '(c) top guess disagreement')]):
-    c = res[key]
-    w = np.array(list(c['within'].values()))
-    a.fill_between(x, w.min(0), w.max(0), color='gray', alpha=0.3, label='same optimizer')
-    for o, y in c['lr'].items(): a.plot(x, y, color=COLOR[o], ls=':', lw=1, label=f'{NAME[o]} two rates')
-    for (o1, o2), y in c['between'].items():
-        line, = a.plot(x, y, lw=1.2, label=f'{NAME[o1]} vs {NAME[o2]}')
-        sig = np.array(c['p'][o1, o2]) < 0.05
-        a.plot(np.array(x)[sig], np.array(y)[sig], '.', color=line.get_color(), ms=3)
-    a.set(xlabel='matched train loss (nats)', title=title); a.invert_xaxis()
-fig.legend(*ax[1].get_legend_handles_labels(), loc='lower center', ncol=4, fontsize=7, frameon=False)
-plt.tight_layout(pad=0.3, rect=(0, 0.13, 1, 1)); plt.savefig(f'{OUT}/figure.pdf'); plt.savefig(f'{OUT}/figure.png', dpi=300)
+ax[0].set(xlabel='step', ylabel='loss (nats)', title='(a) loss\n', ylim=(0, 4.3)); ax[0].legend()
+for o in OPTS:
+    g = group(o, 'best', seeds); w = D['js'][:, g][:, :, g].sum((1, 2)) / (len(g) * (len(g) - 1))
+    ax[1].plot(x, w, color=COLOR[o], lw=1)
+    ax[1].plot(x, mean_runs(step['js'], o), color=COLOR[o], ls=':', lw=1)
+ax[1].set(title='(b) JS: two seeds (solid),\none run 0.02 nats on (dotted)')
+for a, key, title in [(ax[2], 'js', '(c) JS above\nseed noise (nats)'), (ax[3], 'top1', '(d) top guess differs,\nabove seed noise')]:
+    a.axhline(0, color='gray', lw=0.5)
+    for (o1, o2), c in res[key]['opt'].items():
+        line, = a.plot(x, c['excess'], lw=1.2, color=PAIR_COLOR[o1, o2], label=f'{NAME[o1]} vs {NAME[o2]}')
+        a.fill_between(x, c['excess'] - 2 * c['se'], c['excess'] + 2 * c['se'], color=line.get_color(), alpha=0.2, lw=0)
+        if not np.isnan(c['onset']): a.plot(c['onset'], c['excess'][x == c['onset']], 'v', color=line.get_color(), ms=4)
+    for o, c in res[key]['lr'].items(): a.plot(x, c['excess'], color=COLOR[o], ls=':', lw=1, label=f'{NAME[o]} two rates')
+    a.set(title=title)
+for a in ax[1:]: a.set(xlabel='matched train loss (nats)'); a.invert_xaxis()
+fig.legend(*ax[2].get_legend_handles_labels(), loc='lower center', ncol=6, fontsize=7, frameon=False)
+plt.tight_layout(pad=0.3, rect=(0, 0.08, 1, 1)); plt.savefig(f'{OUT}/figure.pdf'); plt.savefig(f'{OUT}/figure.png', dpi=300)
 
 # numbers for the write-up
 print('lrs', LRS)
-mism = [LOSS_GRID[j] - runs[k][0]['save_train'][runs[k][0]['grid_save'][j]] for j in targets for k in runs]
-print(f'largest loss mismatch at used targets {max(mism):.4f}, mean {np.mean(mism):.4f}')
+print(f'loss mismatch at matched saves: largest {np.nanmax(np.abs(mism)):.4f}; mean signed per optimizer (a difference '
+      'between optimizers is what could fake an effect) '
+      + ' '.join(f'{o}={np.nanmean(mism[group(o, "best", seeds)]):+.4f}' for o in OPTS))
 for key in res:
-    c = res[key]; print(key)
-    for i, j in enumerate(targets):
-        print(f'  loss {LOSS_GRID[j]:.2f}  within ' + ' '.join(f'{o[0]}={c["within"][o][i]:.4f}' for o in OPTS)
-              + '  lr ' + ' '.join(f'{o[0]}={c["lr"][o][i]:.4f}' for o in c['lr'])
-              + '  between ' + ' '.join(f'{a[0]}{b[0]}={c["between"][a, b][i]:.4f}(p={c["p"][a, b][i]:.3f})' for a, b in c['between']))
+    c = res[key]; print(key, f'(level {ALPHA:.4f} per pair)')
+    for (o1, o2), r in c['opt'].items():
+        ok = np.flatnonzero(~np.isnan(r['excess']))
+        if len(ok) == 0: print(f'  {o1} vs {o2}: no target where every run has a matched save'); continue
+        print(f'  {o1} vs {o2}: {r["n"]} seeds, {len(ok)} targets from {x[ok[0]]:.2f} to {x[ok[-1]]:.2f}; mean excess over '
+              f'{r["in_range"].sum()} targets in {RANGE} {r["mean"]:+.4f}, p_mean {r["p_mean"]:.4f}; onset '
+              + (f'at loss {r["onset"]:.2f}, {(r["p_adj"][x <= r["onset"]] < ALPHA).sum()} of {(ok >= np.argmax(x == r["onset"])).sum()} targets from there on pass'
+                 if not np.isnan(r['onset']) else 'not found') + f', smallest p_adj {np.nanmin(r["p_adj"]):.4f}')
+        for o in (o1, o2):   # is the optimizer excess larger than the lr excess: mean of the difference over shared targets, same seeds
+            if o not in c['lr']: continue
+            s2 = common((o, 'best'), (o, 'second'), (o1, 'best'), (o2, 'best')); n = len(s2)
+            l = compare(D[key], group(o, 'best', s2), group(o, 'second', s2)); b = compare(D[key], group(o1, 'best', s2), group(o2, 'best', s2))
+            both = b['in_range'] & l['in_range']
+            if not both.any(): continue
+            dj = (b['jack'] - l['jack'])[:, both].mean(1)
+            print(f'    minus {o} two rates excess, mean over {both.sum()} shared targets in range: {(b["excess"] - l["excess"])[both].mean():+.4f} '
+                  f'(jackknife se {np.sqrt((n - 1) / n * ((dj - dj.mean()) ** 2).sum()):.4f}, {n} seeds; {o} two rates excess {l["excess"][both].mean():+.4f})')
+    for j in range(0, T, 5):
+        row = [f'{a[0]}{b[0]}={r["excess"][j]:+.4f}±{r["se"][j]:.4f} ({r["excess"][j] / r["within"][j]:+.0%} of within, p_adj={r["p_adj"][j]:.3f})'
+               for (a, b), r in c['opt'].items() if not np.isnan(r['excess'][j])]
+        if not row: continue
+        print(f'  loss {x[j]:.2f}  ' + ' '.join(row) + '  lr ' + ' '.join(f'{o[0]}={r["excess"][j]:+.4f}' for o, r in c['lr'].items())
+              + '  one run 0.02 on ' + ' '.join(f'{o[0]}={mean_runs(step[key], o)[j]:.4f}' for o in OPTS))
