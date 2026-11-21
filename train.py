@@ -5,16 +5,16 @@ DEVICE = 'cuda' if torch.cuda.is_available() else 'mps' if torch.backends.mps.is
 torch.backends.cuda.matmul.allow_tf32 = True
 OUT = sys.argv[1] if len(sys.argv) > 1 else 'runs'
 CTX, BS, N_LAYER, N_HEAD, N_EMBD = 256, 64, 6, 6, 384
-EVERY, EVAL_ITERS, CHECK_ITERS = 100, 20, 8
+EVERY, EVAL_ITERS, CHECK_ITERS = 100, 10, 4
 # step budgets differ because speeds differ about 30x: each run only needs to pass the lowest loss target, and
 # training adam or muon further only memorizes the 1 MB training text
-STEPS = {'sgd': 10000, 'adam': 2500, 'muon': 1000}
+STEPS = {'sgd': 10000, 'adam': 3000, 'muon': 1500}
 # lr sweep: a rate is scored by how many steps it needs to reach SWEEP_TARGET, a loss inside the analysed range.
 # scoring by loss at step 1000 failed for sgd, whose runs were all still on the bigram plateau near 2.4 by then.
 # the sweep seed is not one of the analysis seeds
 SWEEP_STEPS = {'sgd': 5000, 'adam': 2000, 'muon': 800}
 SWEEP_TARGET, SWEEP_SEED = 1.5, 100
-SWEEP = {'sgd': [0.001, 0.002, 0.003, 0.005, 0.01, 0.03, 0.1], 'adam': [1e-4, 3e-4, 1e-3, 3e-3, 1e-2], 'muon': [0.003, 0.01, 0.03, 0.1, 0.3]}
+SWEEP = {'sgd': [0.001, 0.002, 0.003, 0.005, 0.01, 0.03], 'adam': [1e-4, 3e-4, 1e-3, 3e-3, 1e-2], 'muon': [0.003, 0.01, 0.03, 0.1, 0.3]}
 # 10 seeds at the picked rate, 6 at the second best rate (lr control). the permutation test swaps labels within
 # seed pairs, so its smallest p is 2/2^n: 6 seeds is the fewest that can reach 0.05
 SEEDS, SEEDS_LR2 = range(10), range(6)
@@ -40,6 +40,8 @@ def batch(split, bs, g):
     return d[idx], d[idx + 1]
 # fixed held-out set for prediction distances: 16 windows x 256 = 4096 val tokens
 XE, YE = batch('val', 16, torch.Generator().manual_seed(123))
+# 4 fixed training windows are saved after the 16 val windows, so distances on seen text can be checked later
+XT, YT = batch('train', 4, torch.Generator().manual_seed(124))
 
 # ---- nanoGPT-style model (no biases, as nanoGPT) with plain attention (fused attention has no double backward, needed later for sharpness)
 class Attn(nn.Module):
@@ -118,22 +120,30 @@ def eval_loss(model, split, iters):
                for x, y in (batch(split, BS, g) for _ in range(iters))) / iters
 
 def hidden_mats(model):
-    # the 2D weights inside blocks, with qkv split into q, k, v: 5 matrices per block
+    # the 2D weights inside blocks, with qkv split into q, k, v: 6 matrices per block, in the order
+    # q, k, v, attention proj, mlp in, mlp out
     out = []
     for n, p in model.named_parameters():
         if p.ndim == 2 and n.startswith('blocks.'): out += list(p.chunk(3)) if n.endswith('qkv.weight') else [p]
     return out
 
+def svals(mats):
+    # singular values, largest first, as square roots of the eigenvalues of the small gram matrix in float64:
+    # one batched call, where a separate svd per matrix would dominate the run time
+    G = torch.stack([m.T @ m if m.size(0) >= m.size(1) else m @ m.T for m in (m.double() for m in mats)])
+    return torch.linalg.eigvalsh(G).clamp(min=0).sqrt().flip(-1).float().cpu()
+
 @torch.no_grad()
 def spectra(model, W0, other0):
     """weight statistics at one save, for the norm check and for the spectral measures of the muon paper
     returns singular values of every hidden matrix and of its change since init (weights are not saved, so this
-    cannot be computed later), the largest entry of both, and how far embeddings and output layer have moved"""
+    cannot be computed later), the largest entry of both, and the size of embeddings and output layer and of
+    their change since init"""
     W = [w.float() for w in hidden_mats(model)]
     D = [w - w0 for w, w0 in zip(W, W0)]
-    sv = torch.stack([torch.linalg.svdvals(w) for w in W]).cpu(); sv_delta = torch.stack([torch.linalg.svdvals(d) for d in D]).cpu()
-    moved = {n: (p.float() - other0[n]).norm().item() for n, p in model.named_parameters() if n in other0}
-    return sv, sv_delta, [w.abs().max().item() for w in W], [d.abs().max().item() for d in D], moved
+    other = {n: p.float() for n, p in model.named_parameters() if n in other0}
+    return (svals(W), svals(D), [w.abs().max().item() for w in W], [d.abs().max().item() for d in D],
+            {n: p.norm().item() for n, p in other.items()}, {n: (p - other0[n]).norm().item() for n, p in other.items()})
 
 def run(name, lr, seed, steps, adam_lr=None, save_logp=True, stop_at=None):
     """train one run and return its loss curve, plus held-out log-probs and weight spectra at every save
@@ -147,7 +157,7 @@ def run(name, lr, seed, steps, adam_lr=None, save_logp=True, stop_at=None):
     W0 = [w.detach().float().clone() for w in hidden_mats(model)]
     other0 = {n: p.detach().float().clone() for n, p in model.named_parameters() if n in ('tok.weight', 'pos.weight', 'head.weight')}
     log = dict(name=name, lr=lr, seed=seed, adam_lr=adam_lr, step=[], train=[], val=[], diverged=False, reached=None,
-               save_step=[], save_train=[], save_val=[], save_linf=[], save_linf_delta=[], save_moved=[],
+               save_step=[], save_train=[], save_val=[], save_linf=[], save_linf_delta=[], save_norm=[], save_moved=[],
                grid_save=[-1] * len(LOSS_GRID))
     logps, svs, sv_deltas, j = [], [], [], 0   # j is the next grid target not yet crossed
     t0 = time.time()
@@ -160,12 +170,13 @@ def run(name, lr, seed, steps, adam_lr=None, save_logp=True, stop_at=None):
             log['reached'] = it; break
         if save_logp and it % check_every(it) == 0 and (j < len(LOSS_GRID) or it in STEP_SAVES):
             model.eval(); tl = eval_loss(model, 'train', CHECK_ITERS)
+            if not math.isfinite(tl): log['diverged'] = True; break
             if it in STEP_SAVES or (j < len(LOSS_GRID) and tl <= LOSS_GRID[j]):
-                with torch.no_grad(): logps.append(F.log_softmax(model(XE), -1).half().cpu())
-                sv, sv_delta, linf, linf_delta, moved = spectra(model, W0, other0)
+                with torch.no_grad(): logps.append(F.log_softmax(model(torch.cat([XE, XT])), -1).half().cpu())
+                sv, sv_delta, linf, linf_delta, norm, moved = spectra(model, W0, other0)
                 svs.append(sv); sv_deltas.append(sv_delta)
                 log['save_step'].append(it); log['save_train'].append(tl); log['save_val'].append(eval_loss(model, 'val', CHECK_ITERS))
-                log['save_linf'].append(linf); log['save_linf_delta'].append(linf_delta); log['save_moved'].append(moved)
+                log['save_linf'].append(linf); log['save_linf_delta'].append(linf_delta); log['save_norm'].append(norm); log['save_moved'].append(moved)
                 while j < len(LOSS_GRID) and tl <= LOSS_GRID[j]: log['grid_save'][j] = len(logps) - 1; j += 1
             model.train()
         if it == steps: break
@@ -180,7 +191,10 @@ def run(name, lr, seed, steps, adam_lr=None, save_logp=True, stop_at=None):
 def cached_run(path, *args, **kw):
     # colab can disconnect, so each finished run is saved and skipped on restart; the json is written last and
     # atomically, so a run counts as finished only when all its files are complete
-    if os.path.exists(path + '.json'): return json.load(open(path + '.json'))
+    if os.path.exists(path + '.json'):
+        log = json.load(open(path + '.json'))
+        assert 'reached' in log, path + '.json is from an older train.py, use a fresh output folder'
+        return log
     log, saved = run(*args, **kw)
     if saved is not None:
         torch.save(saved['logp'], path + '_logprobs.pt')
@@ -209,8 +223,8 @@ if __name__ == '__main__':
     lrs = {name: {'best': r[0], 'second': r[1]} for name, r in ranked.items()}
     json.dump(lrs, open(f'{OUT}/lrs.json', 'w'))
     # seeds outermost so a partial run still gives every optimizer the same seeds
-    # and the last two main seeds come after the lr control, so stopping early costs the least important runs
-    for which, seeds in [('best', SEEDS[:8]), ('second', SEEDS_LR2), ('best', SEEDS[8:])]:
+    # and the order puts the most important runs first, so stopping early costs the least
+    for which, seeds in [('best', SEEDS[:8]), ('second', SEEDS_LR2[:4]), ('best', SEEDS[8:]), ('second', SEEDS_LR2[4:])]:
         for seed in seeds:
             for name in ['sgd', 'adam', 'muon']:
                 lr = lrs[name][which]

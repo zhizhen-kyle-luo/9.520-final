@@ -19,7 +19,7 @@ def load(o, which, s):
     if not os.path.exists(path + '.json'): return None
     log = json.load(open(path + '.json'))
     if log['diverged']: print('skipping diverged run', path); return None
-    return log, torch.load(path + '_logprobs.pt', weights_only=True)
+    return log, torch.load(path + '_logprobs.pt', weights_only=True)[:, :16]   # the 16 val windows; 4 train windows follow
 
 # a run is keyed (optimizer, 'best' or 'second', seed); missing runs are skipped so partial results can be plotted
 runs = {(o, w, s): r for o in OPTS for w, seeds in [('best', SEEDS), ('second', SEEDS_LR2)] for s in seeds
@@ -61,7 +61,7 @@ for j in range(T):
     if len(v) < 2: continue
     for key, d in zip(D, pairwise(torch.stack([preds(r, save[r, j]) for r in v]))): D[key][j][np.ix_(v, v)] = d
     for r in v:
-        if j + 1 < T and save[r, j + 1] > save[r, j]:
+        if j + 1 < T and x[j] < 2.69 and save[r, j + 1] > save[r, j]:   # only where the grid step is 0.02
             d = pairwise(torch.stack([preds(r, save[r, j]), preds(r, save[r, j + 1])]))
             step['js'][r, j], step['top1'][r, j] = d[0][0, 1], d[1][0, 1]
 
@@ -75,7 +75,8 @@ def compare(D, A, B):
     p_mean tests the mean excess over RANGE. p_adj compares each target with the largest excess anywhere on the curve
     under each swap, each target first divided by its spread over swaps so noisy targets do not set the bar; the
     chance of any false positive along the curve is then at most the level used, which makes the onset a valid claim
-    onset is the first (highest loss) target with p_adj below ALPHA. requiring every later target to pass as well
+    onset is the first (highest loss) target with p_adj below ALPHA, searched on the fine part of the grid only:
+    above 2.7 every run is still passing through unigram and bigram statistics and targets are 0.1 apart. requiring every later target to pass as well
     was tried on synthetic curves and lost most real onsets, because seed noise grows as loss falls"""
     n = len(A)
     def sub(a, b): return D[:, a][:, :, b]
@@ -85,7 +86,7 @@ def compare(D, A, B):
     keep = 1 - np.eye(n)
     jack = np.array([(Q * keep[i][:, None] * keep[i][None]).sum((1, 2)) for i in range(n)]) / max(2 * (n - 1) * (n - 2), 1)
     if n < 3: jack[:] = np.nan   # no error bar from 2 seeds
-    ok = ~np.isnan(gaps[:, 0]); in_range = ok & (x <= RANGE[0]) & (x >= RANGE[1])
+    ok = ~np.isnan(gaps[:, 0]) & (x < 2.69); in_range = ok & (x <= RANGE[0]) & (x >= RANGE[1])
     p_adj = np.full(T, np.nan); p_mean = onset = np.nan
     if ok.any():
         z = gaps[ok] / np.maximum(gaps[ok].std(1, keepdims=True), 1e-12)
