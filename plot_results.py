@@ -7,8 +7,10 @@ OPTS = ['sgd', 'adam', 'muon']
 NAME = {'sgd': 'SGD', 'adam': 'Adam', 'muon': 'Muon'}
 COLOR = {'sgd': 'tab:blue', 'adam': 'tab:orange', 'muon': 'tab:green'}
 PAIR_COLOR = {('sgd', 'adam'): 'tab:purple', ('sgd', 'muon'): 'tab:brown', ('adam', 'muon'): 'black'}
-MAX_MISMATCH = 0.01   # a run is used at a target only if it has a save within this many nats of it (half a grid step)
-RANGE = (2.5, 1.25)   # loss range of the one test per optimizer pair, fixed before seeing the new runs
+# a run is used at a target only if it has a save within this many nats of it: half a grid step, or 0.02 under
+# the fallback rule of ANALYSIS_PLAN.md (second argument)
+MAX_MISMATCH = float(sys.argv[2]) if len(sys.argv) > 2 else 0.01
+RANGE = (2.5, 1.26)   # loss range of the one test per optimizer pair, fixed before seeing the new runs
 ALPHA = 0.05 / 3      # 3 optimizer pairs; JS is the primary distance, top guess disagreement is descriptive
 LRS = json.load(open(f'{OUT}/lrs.json'))
 DEVICE = 'cuda' if torch.cuda.is_available() else 'cpu'
@@ -19,7 +21,7 @@ def load(o, which, s):
     if not os.path.exists(path + '.json'): return None
     log = json.load(open(path + '.json'))
     if log['diverged']: print('skipping diverged run', path); return None
-    return log, torch.load(path + '_logprobs.pt', weights_only=True)[:, :16]   # the 16 val windows; 4 train windows follow
+    return log, torch.load(path + '_logprobs.pt', weights_only=True)[:, :16].clone()   # the 16 val windows; 4 train windows follow
 
 # a run is keyed (optimizer, 'best' or 'second', seed); missing runs are skipped so partial results can be plotted
 runs = {(o, w, s): r for o in OPTS for w, seeds in [('best', SEEDS), ('second', SEEDS_LR2)] for s in seeds
@@ -32,8 +34,9 @@ print('runs loaded', R, 'seeds with all three optimizers', seeds)
 assert len(seeds) >= 2, 'need 2 seeds with all three optimizers'
 
 # save[r, j] is the save of run r whose training loss is nearest to grid target j, on either side, or -1 if none is
-# within MAX_MISMATCH. nearest rather than first-below keeps the mismatch centred on 0 for every optimizer; a run
-# that never reached a target or jumped over it drops out there without removing the target for other runs
+# within MAX_MISMATCH. nearest rather than first-below keeps the mismatch centred on 0 for every optimizer. a
+# target is used for an optimizer pair only if every run of both optimizers is matched there, so a run that
+# jumped over a target removes it for its pairs, but not for the pair it is not part of
 save = np.full((R, T), -1); mism = np.full((R, T), np.nan)
 for r, k in enumerate(keys):
     d = np.array(runs[k][0]['save_train'])[None] - x[:, None]      # T x saves
@@ -128,7 +131,7 @@ for a, key, title in [(ax[2], 'js', '(c) JS above\nseed noise (nats)'), (ax[3], 
     for (o1, o2), c in res[key]['opt'].items():
         line, = a.plot(x, c['excess'], lw=1.2, color=PAIR_COLOR[o1, o2], label=f'{NAME[o1]} vs {NAME[o2]}')
         a.fill_between(x, c['excess'] - 2 * c['se'], c['excess'] + 2 * c['se'], color=line.get_color(), alpha=0.2, lw=0)
-        if not np.isnan(c['onset']): a.plot(c['onset'], c['excess'][x == c['onset']], 'v', color=line.get_color(), ms=4)
+        if key == 'js' and c['p_mean'] < ALPHA and not np.isnan(c['onset']): a.plot(c['onset'], c['excess'][x == c['onset']], 'v', color=line.get_color(), ms=4)
     for o, c in res[key]['lr'].items(): a.plot(x, c['excess'], color=COLOR[o], ls=':', lw=1, label=f'{NAME[o]} two rates')
     a.set(title=title)
 for a in ax[1:]: a.set(xlabel='matched train loss (nats)'); a.invert_xaxis()
@@ -141,14 +144,20 @@ print(f'loss mismatch at matched saves: largest {np.nanmax(np.abs(mism)):.4f}; m
       'between optimizers is what could fake an effect) '
       + ' '.join(f'{o}={np.nanmean(mism[group(o, "best", seeds)]):+.4f}' for o in OPTS))
 for key in res:
-    c = res[key]; print(key, f'(level {ALPHA:.4f} per pair)')
+    c = res[key]; tested = key == 'js'   # top guess disagreement is descriptive, only js is tested
+    print(key, f'(one sided tests at level {ALPHA:.4f} per pair, tolerance {MAX_MISMATCH})' if tested else '(descriptive, not tested)')
     for (o1, o2), r in c['opt'].items():
         ok = np.flatnonzero(~np.isnan(r['excess']))
         if len(ok) == 0: print(f'  {o1} vs {o2}: no target where every run has a matched save'); continue
-        print(f'  {o1} vs {o2}: {r["n"]} seeds, {len(ok)} targets from {x[ok[0]]:.2f} to {x[ok[-1]]:.2f}; mean excess over '
-              f'{r["in_range"].sum()} targets in {RANGE} {r["mean"]:+.4f}, p_mean {r["p_mean"]:.4f}; onset '
-              + (f'at loss {r["onset"]:.2f}, {(r["p_adj"][x <= r["onset"]] < ALPHA).sum()} of {(ok >= np.argmax(x == r["onset"])).sum()} targets from there on pass'
-                 if not np.isnan(r['onset']) else 'not found') + f', smallest p_adj {np.nanmin(r["p_adj"]):.4f}')
+        n_range = ((x <= RANGE[0]) & (x >= RANGE[1])).sum()
+        line = (f'  {o1} vs {o2}: {r["n"]} seeds, {len(ok)} targets from {x[ok[0]]:.2f} to {x[ok[-1]]:.2f}; mean excess over '
+                f'{r["in_range"].sum()} of the {n_range} targets in {RANGE} {r["mean"]:+.4f}')
+        if tested:   # test 2 (split point) is read only if test 1 rejects
+            line += f', test 1 p {r["p_mean"]:.4f}; split point '
+            if not r['p_mean'] < ALPHA: line += 'not read, test 1 did not reject'
+            elif np.isnan(r['onset']): line += 'not found'
+            else: line += f'at loss {r["onset"]:.2f}, {(r["p_adj"][x <= r["onset"]] < ALPHA).sum()} of {(ok >= np.argmax(x == r["onset"])).sum()} targets from there on pass'
+        print(line)
         for o in (o1, o2):   # is the optimizer excess larger than the lr excess: mean of the difference over shared targets, same seeds
             if o not in c['lr']: continue
             s2 = common((o, 'best'), (o, 'second'), (o1, 'best'), (o2, 'best')); n = len(s2)
@@ -159,7 +168,7 @@ for key in res:
             print(f'    minus {o} two rates excess, mean over {both.sum()} shared targets in range: {(b["excess"] - l["excess"])[both].mean():+.4f} '
                   f'(jackknife se {np.sqrt((n - 1) / n * ((dj - dj.mean()) ** 2).sum()):.4f}, {n} seeds; {o} two rates excess {l["excess"][both].mean():+.4f})')
     for j in range(0, T, 5):
-        row = [f'{a[0]}{b[0]}={r["excess"][j]:+.4f}±{r["se"][j]:.4f} ({r["excess"][j] / r["within"][j]:+.0%} of within, p_adj={r["p_adj"][j]:.3f})'
+        row = [f'{a[0]}{b[0]}={r["excess"][j]:+.4f}±{r["se"][j]:.4f} ({r["excess"][j] / r["within"][j]:+.0%} of within' + (f', p_adj={r["p_adj"][j]:.3f})' if tested else ')')
                for (a, b), r in c['opt'].items() if not np.isnan(r['excess'][j])]
         if not row: continue
         print(f'  loss {x[j]:.2f}  ' + ' '.join(row) + '  lr ' + ' '.join(f'{o[0]}={r["excess"][j]:+.4f}' for o, r in c['lr'].items())
