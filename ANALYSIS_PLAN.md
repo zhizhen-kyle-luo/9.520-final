@@ -13,7 +13,7 @@ nanoGPT Shakespeare character model (see `train.py`). SGD with momentum, Adam, M
 
 **Distance.** JS divergence in nats between next character distributions on 4,096 fixed validation characters. Top guess disagreement is reported next to it and is not tested.
 
-**Matching.** Each run saves its predictions when its training loss crosses a fixed grid. A grid loss is used for an optimizer pair only if every run of both optimizers has a save within 0.01 nats of it. If fewer than 32 of the 63 grid losses from 2.50 to 1.26 survive for any pair, the tolerance becomes 0.02 for all pairs and both results are reported. This switch depends only on how many grid losses survive, never on the result.
+**Matching.** Each run checks its training loss every step to step 600, then every 5. When the loss crosses a grid loss, the predictions of whichever check is nearer to it, the one just before or just after, are saved for it. A grid loss is used for an optimizer pair only if every run of both optimizers has a save within 0.01 nats of it. If fewer than 32 of the 63 grid losses from 2.50 to 1.26 survive for any pair, the tolerance becomes 0.02 for all pairs and both results are reported. This switch depends only on how many grid losses survive, never on the result.
 
 **Statistic.** Excess = mean distance between the two optimizers, minus the average of their two seed to seed distances. Pairs with the same seed number are left out. Excess is zero if the optimizers differ only by chance.
 
@@ -23,11 +23,13 @@ nanoGPT Shakespeare character model (see `train.py`). SGD with momentum, Adam, M
 
 **Learning rate control.** Each optimizer also runs at half its picked rate, 6 seeds. The same excess is computed between the two rates of one optimizer. The optimizer effect is called larger than the rate effect for a pair if optimizer excess minus rate excess is more than 2 jackknife standard errors above zero for both optimizers of the pair. Otherwise the paper says the difference cannot be told apart from halving the rate. For Muon the half rate changes only the hidden layers.
 
+**Momentum control.** Muon uses momentum 0.95 as its authors do, while SGD and Adam use 0.9. A Muon arm at 0.9, 6 seeds, is compared with plain Muon the same way as the rate control.
+
 **Range.** Tests end at loss 1.26. Saves continue to 1.20 as margin. Below that Adam and Muon are past their best validation loss and are memorizing the training text. If SGD does not reach 1.26 within its 10,000 steps, the SGD pairs are tested down to the lowest loss every SGD run reached. No run is extended after results are seen.
 
 **Exclusions.** A seed is dropped for all pairs only if one of its runs has a loss that is not a finite number. No other run is removed.
 
-**Learning rates.** Picked by a sweep on a seed that is not an analysis seed, scored by steps to reach training loss 1.5. A rate within 10% of the fastest loses to it only if it is the larger of the two. The best rate must be inside its grid. If it is at an edge, the grid is extended and the sweep rerun.
+**Learning rates.** Picked by a sweep on a seed that is not an analysis seed, scored by steps to reach training loss 1.5. Sweep runs continue to 1.4, and the fastest rate at 1.8, 1.7, 1.6 and 1.4 is reported to show whether the pick depends on the target. Only 1.5 picks. A rate within 10% of the fastest loses to it only if it is the larger of the two. The best rate must be inside its grid. If it is at an edge, the grid is extended and the sweep rerun.
 
 ## Cause of the split (explored, not tested)
 

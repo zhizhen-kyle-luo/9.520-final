@@ -93,7 +93,7 @@ if __name__ == '__main__':
         t = pieces(name); full(name)
         best, second = projected(name, t, T.STEPS[name], True), projected(name, t, T.STEPS[name], False)
         sweep = len(T.SWEEP[name]) * T.SWEEP_STEPS[name] * (t['step'] + t['check'] / 10)
-        total += 10 * best + 3 * best + 3 * second + sweep + (3 * best + 3 * second if name == 'muon' else 0)
+        total += 10 * best + 3 * best + 3 * second + sweep + (2 * (3 * best + 3 * second) if name == 'muon' else 0)   # muon has two extra arms
         print(f'{name}: seconds per ' + ', '.join(f'{k} {v:.3f}' for k, v in t.items()) +
               f' | one full run {best / 60:.1f} min with curvature, {second / 60:.1f} without | sweep at most {sweep / 60:.1f} min', flush=True)
     print(f'ALL CHECKS PASSED. projected whole plan at most {total / 3600:.1f} hours')
