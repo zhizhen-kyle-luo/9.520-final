@@ -8,5 +8,7 @@
 #SBATCH -t 6:00:00
 #SBATCH -o logs/%j.out
 source ~/venv/bin/activate
-nvidia-smi --query-gpu=name,memory.total --format=csv
+nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv
+# without this a driver too old for the torch wheel would make train.py fall back to cpu silently
+python -c "import torch; assert torch.cuda.is_available(), 'torch cannot see the gpu'" || exit 1
 python -u "$@"
