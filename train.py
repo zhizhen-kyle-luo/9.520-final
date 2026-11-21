@@ -25,6 +25,12 @@ SEEDS, SEEDS_LR2 = range(10), range(6)
 LOSS_GRID = [round(4.1 - 0.1 * i, 2) for i in range(15)] + [round(2.68 - 0.02 * i, 2) for i in range(75)]
 STEP_SAVES = set(range(21)) | set(range(25, 101, 5))
 def check_every(it): return 1 if it < 600 else 5 if it < 1500 else 20
+# curvature along the optimizer's own step is measured on every run at the picked rate; one measurement costs
+# about 6 training steps
+def sharp_every(it): return 10 if it < 500 else 50
+# full weights are kept where these losses are crossed, for the first WEIGHT_SEEDS seeds at the picked rate, so
+# measurements thought of later (other sharpness definitions, switching optimizers) need no new training
+WEIGHT_LOSSES, WEIGHT_SEEDS = [2.6, 2.4, 2.0, 1.6, 1.3], 4
 
 # ---- data: same download and 90/10 split as nanoGPT data/shakespeare_char/prepare.py
 URL = 'https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt'
@@ -145,7 +151,32 @@ def spectra(model, W0, other0):
     return (svals(W), svals(D), [w.abs().max().item() for w in W], [d.abs().max().item() for d in D],
             {n: p.norm().item() for n, p in other.items()}, {n: (p - other0[n]).norm().item() for n, p in other.items()})
 
-def run(name, lr, seed, steps, adam_lr=None, save_logp=True, stop_at=None):
+def step_curvature(model, x, y, old):
+    """curvature of the batch loss along the step the optimizer just took, for the stability (break even) check
+    the step d = new weights - old weights is whatever sgd, adam or muon actually did on batch (x, y), so one
+    measurement serves all three. with g and H the gradient and hessian of that batch's loss at the old weights:
+    gHg / gg is the batch sharpness of andreyev and beneventano (arXiv 2412.20553) for this one batch
+    dHd / dd is the curvature along the step
+    -dHd / gd is the ratio whose value 2 marks the edge of stability: to second order the batch loss changes by
+    gd + dHd / 2, so above 2 the step raises the loss. for plain gradient descent it equals lr * gHg / gg
+    weights are put back exactly, and tf32 is off so the second derivatives keep full float32 precision"""
+    params = list(model.parameters())
+    new = [p.detach().clone() for p in params]
+    d = [n - o for n, o in zip(new, old)]
+    tf32 = torch.backends.cuda.matmul.allow_tf32; torch.backends.cuda.matmul.allow_tf32 = False
+    with torch.no_grad():
+        for p, o in zip(params, old): p.copy_(o)
+    grad = torch.autograd.grad(F.cross_entropy(model(x).view(-1, V), y.view(-1)), params, create_graph=True)
+    g = [t.detach() for t in grad]
+    Hg = torch.autograd.grad(grad, params, grad_outputs=g, retain_graph=True)
+    Hd = torch.autograd.grad(grad, params, grad_outputs=d)
+    with torch.no_grad():
+        for p, n in zip(params, new): p.copy_(n)
+    torch.backends.cuda.matmul.allow_tf32 = tf32
+    dot = lambda a, b: sum((s * t).sum() for s, t in zip(a, b)).item()
+    return dict(gg=dot(g, g), gHg=dot(g, Hg), dd=dot(d, d), dHd=dot(d, Hd), gd=dot(g, d))
+
+def run(name, lr, seed, steps, adam_lr=None, save_logp=True, stop_at=None, sharp=False, keep_weights=False):
     """train one run and return its loss curve, plus held-out log-probs and weight spectra at every save
     a save happens where training loss first crosses each LOSS_GRID target and at the fixed early STEP_SAVES
     seed k fixes both init and data order, so seed k of every optimizer shares them (plan, seed control)
@@ -158,8 +189,8 @@ def run(name, lr, seed, steps, adam_lr=None, save_logp=True, stop_at=None):
     other0 = {n: p.detach().float().clone() for n, p in model.named_parameters() if n in ('tok.weight', 'pos.weight', 'head.weight')}
     log = dict(name=name, lr=lr, seed=seed, adam_lr=adam_lr, step=[], train=[], val=[], diverged=False, reached=None,
                save_step=[], save_train=[], save_val=[], save_linf=[], save_linf_delta=[], save_norm=[], save_moved=[],
-               grid_save=[-1] * len(LOSS_GRID))
-    logps, svs, sv_deltas, j = [], [], [], 0   # j is the next grid target not yet crossed
+               grid_save=[-1] * len(LOSS_GRID), sharp=[], batch_loss=[], grad_norm=[])
+    logps, svs, sv_deltas, weights, j = [], [], [], {}, 0   # j is the next grid target not yet crossed
     t0 = time.time()
     for it in range(steps + 1):
         if it % EVERY == 0 or it == steps:
@@ -177,16 +208,24 @@ def run(name, lr, seed, steps, adam_lr=None, save_logp=True, stop_at=None):
                 svs.append(sv); sv_deltas.append(sv_delta)
                 log['save_step'].append(it); log['save_train'].append(tl); log['save_val'].append(eval_loss(model, 'val', CHECK_ITERS))
                 log['save_linf'].append(linf); log['save_linf_delta'].append(linf_delta); log['save_norm'].append(norm); log['save_moved'].append(moved)
-                while j < len(LOSS_GRID) and tl <= LOSS_GRID[j]: log['grid_save'][j] = len(logps) - 1; j += 1
+                while j < len(LOSS_GRID) and tl <= LOSS_GRID[j]:
+                    if keep_weights and LOSS_GRID[j] in WEIGHT_LOSSES:
+                        weights[LOSS_GRID[j]] = dict(step=it, state={k: v.detach().cpu().clone() for k, v in model.state_dict().items()})
+                    log['grid_save'][j] = len(logps) - 1; j += 1
             model.train()
         if it == steps: break
         x, y = batch('train', BS, g)
+        measure = sharp and it % sharp_every(it) == 0
+        if measure: old = [p.detach().clone() for p in model.parameters()]
         for o in opts: o.zero_grad()
-        F.cross_entropy(model(x).view(-1, V), y.view(-1)).backward()
+        loss = F.cross_entropy(model(x).view(-1, V), y.view(-1)); loss.backward()
+        log['batch_loss'].append(loss.item())
+        log['grad_norm'].append(math.sqrt(sum(p.grad.pow(2).sum() for p in model.parameters()).item()))
         for o in opts: o.step()
+        if measure: log['sharp'].append(dict(step=it, **step_curvature(model, x, y, old)))
     print(f'{name} lr={lr} seed={seed} train {log["train"][-1]:.3f} val {log["val"][-1]:.3f} saves {len(logps)} '
           f'reached {log["reached"]} {"DIVERGED " if log["diverged"] else ""}time {time.time()-t0:.0f}s', flush=True)
-    return log, (dict(logp=torch.stack(logps), sv=torch.stack(svs), sv_delta=torch.stack(sv_deltas)) if save_logp else None)
+    return log, (dict(logp=torch.stack(logps), sv=torch.stack(svs), sv_delta=torch.stack(sv_deltas), weights=weights) if save_logp else None)
 
 def cached_run(path, *args, **kw):
     # colab can disconnect, so each finished run is saved and skipped on restart; the json is written last and
@@ -199,6 +238,7 @@ def cached_run(path, *args, **kw):
     if saved is not None:
         torch.save(saved['logp'], path + '_logprobs.pt')
         torch.save({'sv': saved['sv'], 'sv_delta': saved['sv_delta']}, path + '_spectra.pt')
+        if saved['weights']: torch.save(saved['weights'], path + '_weights.pt')
     json.dump(log, open(path + '.tmp', 'w')); os.replace(path + '.tmp', path + '.json')
     return log
 
@@ -229,4 +269,5 @@ if __name__ == '__main__':
             for name in ['sgd', 'adam', 'muon']:
                 lr = lrs[name][which]
                 cached_run(f'{OUT}/{name}_lr{lr}_seed{seed}', name, lr, seed, STEPS[name],
-                           adam_lr=lrs['adam']['best'] if name == 'muon' else None)
+                           adam_lr=lrs['adam']['best'] if name == 'muon' else None,
+                           sharp=which == 'best', keep_weights=which == 'best' and seed < WEIGHT_SEEDS)
