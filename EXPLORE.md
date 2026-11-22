@@ -67,3 +67,23 @@ The drop is below the half the plan requires, so slow embeddings are not the mai
 Patterns 2 and 3 describe how Muon differs from the other two. On seeds 0 to 4 neither follows the shape of the
 excess JS curve, so replication would confirm a description and not a cause. Pattern 1 is the only one that lines
 up with where the predictions differ.
+
+# Check on seeds 5 to 9
+
+Run after the commit above, with the scripts at the listed hashes. Outputs are in `local/analysis/*/` as
+`order_seeds5-9.out`, `confirm_seeds5-9.out`.
+
+| Pattern | Seeds 5 to 9 | Verdict |
+|---|---|---|
+| 1. JS to the three letter model, Muon lower than Adam | differences -.0250 -.0221 -.0270 -.0265 -.0197 | replicated, 5 of 5 |
+| 1. Same, Muon lower than SGD | -.0234 -.0212 -.0253 -.0248 -.0185 | replicated, 5 of 5 |
+| 1. Second number, Muon leaves the two letter model at a higher loss | Muon 2.190 to 2.200, Adam 2.064 to 2.078, SGD 2.068 to 2.089 | replicated, 5 of 5 |
+| 1. Plan criterion, Muon further from the two letter model at the plateau | +.0126 +.0134 +.0141 +.0131 +.0135 against Adam | replicated, 5 of 5 |
+| 2. Step ratio, Muon lowest and all below 2 | Muon .477 .451 .440 .439 .447, SGD 1.126 1.246 1.124 1.514 1.223, Adam 1.257 1.258 1.495 1.357 1.290 | replicated, 5 of 5 |
+| 2. Step ratio, SGD lower than Adam | fails in seed 8 (1.514 against 1.357) | not replicated, 4 of 5 |
+| 2. Plan criterion | "after" in 5 of 5 seeds for all three pairs | by the plan, stability is not involved |
+| 3. Effective rank of the change, Muon above Adam above SGD | Muon 299.6 296.4 299.8 297.5 301.6, Adam 161.3 160.9 159.4 158.8 158.7, SGD 128.6 108.6 123.8 92.4 129.0 | replicated, 5 of 5 |
+| 3. Muon minus Adam rank gap has no peak near loss 2.2 | means 120, 125, 130, 149, 130 at losses 2.6, 2.5, 2.2, 1.8, 1.28 | holds. Single seeds fall slightly outside the stated band of 120 to 150 (114.6 to 151.4) |
+
+The SGD against Adam ordering of the step ratio was marked weak before the check and did not replicate. Nothing is
+claimed from it.
