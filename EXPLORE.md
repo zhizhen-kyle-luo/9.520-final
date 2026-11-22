@@ -117,3 +117,24 @@ optimizers disagree and is not special to Muon.
 
 Script: `local/analysis/order/tokens.py` (76f2725e59b4), functions `loss_gap` and `share_gap`. It reads only the
 cache built by `local/analysis/order/cache.py` (ec87f5bdb649).
+
+### Check on seeds 5 to 9
+
+Run after the commit above with `tokens.py` unchanged (76f2725e59b4). Output is in
+`local/analysis/order/tokens_seeds5-9.out`.
+
+| Pattern | Seeds 5 to 9 | Verdict |
+|---|---|---|
+| (i) Muon better where the 4 letter model beats the 2 letter model most | -.1030 -.1086 -.1129 -.0927 -.1092 | replicated, 5 of 5 |
+| (ii) Muon worse where longer context helps least | +.1101 +.1048 +.1123 +.0947 +.1168 | replicated, 5 of 5 |
+| (iii) Muon worse after a capital, loss 2.30 to 2.20 | +.2620 +.1975 +.1597 +.3126 +.2962 | replicated, 5 of 5 |
+| (iv) Muon worse when the next character is a newline or punctuation | +.2125 +.2486 +.2304 +.2517 +.2572 | replicated, 5 of 5 |
+| (v) Top third carries more of the excess JS than the bottom third | +.3301 +.3285 +.2999 +.3235 +.3176 | replicated, 5 of 5. The 5 numbers share runs |
+
+The sizes match seeds 0 to 4. Means on seeds 0 to 4 and then 5 to 9 are -.111 and -.105 for (i), +.115 and +.108
+for (ii), +.241 and +.246 for (iii), +.233 and +.240 for (iv), +.329 and +.320 for (v).
+
+No claim is attached to the following. SGD minus Adam on seeds 5 to 9 is near zero for (i) and (ii) with mixed
+signs, negative in 4 of 5 for (iii), and positive in 5 of 5 for (iv) with mean +.086. The Muon arms at half rate,
+with embeddings at 3 times the rate, and at momentum 0.9 show the same signs as plain Muon for (i) to (iv) in all
+of seeds 0 to 5 (`tokens_seeds0-5.out`). The half rate arm is smaller in size for (i), about -.07 against -.11.
