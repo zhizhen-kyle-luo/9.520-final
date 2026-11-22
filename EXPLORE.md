@@ -87,3 +87,33 @@ Run after the commit above, with the scripts at the listed hashes. Outputs are i
 
 The SGD against Adam ordering of the step ratio was marked weak before the check and did not replicate. Nothing is
 claimed from it.
+
+## 5. Character types (added before its held out check)
+
+Written and committed before any script read these numbers for seeds 5 to 9. The cache of seeds 5 to 9 was built
+earlier for pattern 1. A figure made then for seeds 5 to 9 (`fig2_splits_seeds5-9.png`) draws the curves behind
+(i) to (iv). It was not opened before this commit.
+
+Patterns (i) to (iv) share one number per seed. It is Muon's loss minus Adam's loss of the same seed on one group
+of the 4,096 validation characters, as a mean over the grid losses of a window where both runs have a matched save
+within 0.01. Below zero means Muon is better on that group. The groups and windows were fixed on seeds 0 to 4.
+
+| Pattern | Group of validation characters | Window | Direction | Seeds 0 to 4 |
+|---|---|---|---|---|
+| (i) | third where the 4 letter model beats the 2 letter model most (1,366) | 2.30 to 1.60 | below 0, Muon better | -.1141 -.1293 -.1072 -.1084 -.0967 |
+| (ii) | third where longer context helps least (1,365) | 2.30 to 1.60 | above 0, Muon worse | +.1042 +.1145 +.1190 +.1119 +.1230 |
+| (iii) | last context character is a capital (445) | 2.30 to 2.20 | above 0, Muon worse | +.2947 +.2637 +.1849 +.2565 +.2041 |
+| (iv) | next character is a newline or punctuation (409) | 2.30 to 1.60 | above 0, Muon worse | +.2351 +.2253 +.2426 +.2057 +.2562 |
+
+(v) Number per seed: at loss 2.2, the share of the Adam against Muon excess JS carried by the top third of
+characters minus the share carried by the bottom third. Characters are ranked by the JS between the 4 letter and
+the 2 letter model. Excess JS needs pairs of different seeds, so the number of seed k uses every pair that contains
+seed k, with the other seeds taken from the same group of 5. The 5 numbers of a group therefore share runs and are
+not independent. This makes (v) a weaker check than (i) to (iv).
+
+Direction: above 0. Seeds 0 to 4: +.3397 +.3251 +.3217 +.3400 +.3171. Pooled shares are 50% for the top third and
+18% for the bottom third. SGD against Adam gives a similar number on seeds 0 to 4 (+.2915), so (v) says where
+optimizers disagree and is not special to Muon.
+
+Script: `local/analysis/order/tokens.py` (76f2725e59b4), functions `loss_gap` and `share_gap`. It reads only the
+cache built by `local/analysis/order/cache.py` (ec87f5bdb649).
