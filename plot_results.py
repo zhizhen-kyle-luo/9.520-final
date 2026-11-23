@@ -115,30 +115,36 @@ def mean_runs(a, o):
     a = a[group(o, 'best', seeds)]; n = (~np.isnan(a)).sum(0)
     return np.where(n > 0, np.nansum(a, 0) / np.maximum(n, 1), np.nan)
 # drawn at printed size (full page width, 7 in) so text is not shrunk in the pdf
-plt.rcParams.update({'font.size': 8, 'axes.titlesize': 8, 'legend.fontsize': 6})
-fig, ax = plt.subplots(1, 4, figsize=(7.2, 2.6))
-for k in keys:
-    if k[1] != 'best': continue
-    log = runs[k][0]
-    ax[0].plot(log['step'], log['train'], color=COLOR[k[0]], lw=0.6, label=NAME[k[0]] if k[2] == seeds[0] else None)
-    ax[0].plot(log['step'], log['val'], color=COLOR[k[0]], ls='--', lw=0.6, alpha=0.5)
-ax[0].set(xlabel='step', ylabel='loss (nats)', title='(a) loss\n', ylim=(0, 4.3)); ax[0].legend()
-for o in OPTS:
-    g = group(o, 'best', seeds); w = D['js'][:, g][:, :, g].sum((1, 2)) / (len(g) * (len(g) - 1))
-    ax[1].plot(x, w, color=COLOR[o], lw=1)
-    ax[1].plot(x, mean_runs(step['js'], o), color=COLOR[o], ls=':', lw=1)
-ax[1].set(title='(b) JS: two seeds (solid),\none run 0.02 nats on (dotted)')
-for a, key, title in [(ax[2], 'js', '(c) JS above\nseed noise (nats)'), (ax[3], 'top1', '(d) top guess differs,\nabove seed noise')]:
+plt.rcParams.update({'font.size': 9, 'axes.titlesize': 9, 'legend.fontsize': 7.5})
+def excess_panel(a, key, title):
     a.axhline(0, color='gray', lw=0.5)
     for (o1, o2), c in res[key]['opt'].items():
-        line, = a.plot(x, c['excess'], lw=1.2, color=PAIR_COLOR[o1, o2], label=f'{NAME[o1]} vs {NAME[o2]}')
+        line, = a.plot(x, c['excess'], lw=1.5, color=PAIR_COLOR[o1, o2], label=f'{NAME[o1]} vs {NAME[o2]}')
         a.fill_between(x, c['excess'] - 2 * c['se'], c['excess'] + 2 * c['se'], color=line.get_color(), alpha=0.2, lw=0)
-        if key == 'js' and c['p_mean'] < ALPHA and not np.isnan(c['onset']): a.plot(c['onset'], c['excess'][x == c['onset']], 'v', color=line.get_color(), ms=4)
-    for o, c in res[key]['lr'].items(): a.plot(x, c['excess'], color=COLOR[o], ls=':', lw=1, label=f'{NAME[o]} two rates')
-    a.set(title=title)
-for a in ax[1:]: a.set(xlabel='matched train loss (nats)'); a.invert_xaxis()
-fig.legend(*ax[2].get_legend_handles_labels(), loc='lower center', ncol=6, fontsize=7, frameon=False)
-plt.tight_layout(pad=0.3, rect=(0, 0.08, 1, 1)); plt.savefig(f'{OUT}/figure.pdf'); plt.savefig(f'{OUT}/figure.png', dpi=300)
+    for o, c in res[key]['lr'].items(): a.plot(x, c['excess'], color=COLOR[o], ls=':', lw=1.2, label=f'{NAME[o]}, rate halved')
+    a.set(title=title, xlabel='training loss (models compared at the same loss)'); a.invert_xaxis()
+
+# main figure: how fast each optimizer trains, and how far apart their predictions are at the same loss
+fig, ax = plt.subplots(1, 2, figsize=(7.2, 3.4), gridspec_kw={'width_ratios': [1, 1.25]})
+for k in keys:
+    if k[1] != 'best': continue
+    log = runs[k][0]; st = np.array(log['save_step']); ok = st >= 1   # training loss at every save, log axis needs step >= 1
+    ax[0].plot(st[ok], np.array(log['save_train'])[ok], color=COLOR[k[0]], lw=0.7, alpha=0.7, label=NAME[k[0]] if k[2] == seeds[0] else None)
+ax[0].set(xscale='log', xlabel='training step (log scale)', ylabel='training loss (nats)', title='(a) Training loss, 10 seeds per optimizer'); ax[0].legend(frameon=False)
+excess_panel(ax[1], 'js', '(b) Excess JS between optimizers (nats)')
+fig.legend(*ax[1].get_legend_handles_labels(), loc='lower right', ncol=3, frameon=False, bbox_to_anchor=(1, 0))
+plt.tight_layout(pad=0.4, rect=(0, 0.11, 1, 1)); plt.savefig(f'{OUT}/figure.pdf'); plt.savefig(f'{OUT}/figure.png', dpi=300); plt.close()
+
+# appendix figure: seed noise and how far one run moves per grid step (a check on matching), and the top guess version
+fig, ax = plt.subplots(1, 2, figsize=(7.2, 2.9))
+for o in OPTS:
+    g = group(o, 'best', seeds); w = D['js'][:, g][:, :, g].sum((1, 2)) / (len(g) * (len(g) - 1))
+    ax[0].plot(x, w, color=COLOR[o], lw=1.2, label=f'{NAME[o]}, two seeds')
+    ax[0].plot(x, mean_runs(step['js'], o), color=COLOR[o], ls=':', lw=1.2, label=f'{NAME[o]}, one run 0.02 nats later')
+ax[0].set(title='(a) JS between two seeds of one optimizer (nats)', xlabel='training loss'); ax[0].invert_xaxis(); ax[0].legend(frameon=False, fontsize=6)
+excess_panel(ax[1], 'top1', '(b) Top guess differs, beyond seed noise')
+fig.legend(*ax[1].get_legend_handles_labels(), loc='lower right', ncol=3, frameon=False, bbox_to_anchor=(1, 0))
+plt.tight_layout(pad=0.4, rect=(0, 0.11, 1, 1)); plt.savefig(f'{OUT}/figure_appendix.pdf'); plt.savefig(f'{OUT}/figure_appendix.png', dpi=300); plt.close()
 
 # numbers for the write-up
 print('lrs', LRS)
