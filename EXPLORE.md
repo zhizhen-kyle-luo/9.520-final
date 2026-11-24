@@ -168,3 +168,30 @@ Readings, fixed now:
   claim.
 - Marker 5: if the arm shows a unigram stage like SGD and Adam, the "no unigram stage" result is about step size,
   not about orthogonalization, and the preconditioner interpretation is dropped.
+
+# Muon without flattening (written before the run, 2026-11-24)
+
+Arm `muonns0`: the same Muon (momentum 0.95, per matrix normalization, Q K V split, shape factor, AdamW part at
+0.0003) with zero Newton Schulz steps, so each update is the momentum normalized per matrix and its singular values
+are not flattened. Its rate is the fastest to training loss 1.5 on seed 100 from 0.01, 0.03, 0.1, 0.3, 1.0, 3.0, then
+seeds 0 to 9. Question: is the flattening of singular values what makes Muon a different predictor?
+
+Numbers, with the same script, loss bands and units as the slow arm:
+- E = excess(Adam, Muon), the gap the arm is measured against.
+- A = excess(arm, Muon): how far the arm is from Muon.
+- Qn = excess(arm, Adam) / excess(SGD, Adam): how far the arm is from Adam, in units of the SGD and Adam gap.
+- Steps to each loss, arm over plain Muon and over the slow arm, and the embedding movement, as for the slow arm.
+- The three n-gram markers and the buffer and update spectra, as for the slow arm.
+
+Readings, fixed now:
+- Qn at or below 1.5 and A at or above 0.75 E: without flattening Muon predicts like SGD and Adam. The flattening is
+  what makes Muon different, directly or through the speed it gives.
+- Qn at or above 3 (plain Muon is about 4): Muon stays different without flattening. Its difference comes from the
+  rest of the recipe (per matrix normalization, momentum 0.95, the split with Adam).
+- Anything between: partial. Report A, Qn and the markers, with no causal sentence.
+- Speed: if the arm needs about as many steps as the slow arm, the two arms differ mainly in flattening at similar
+  speed, and their difference is read directly. If the arm is much slower than the slow arm, say "flattening,
+  directly or through speed".
+- If no rate reaches loss 1.5 within the sweep budget, the arm is reported as "does not train in this budget" and
+  nothing else is read from it.
+- If the arm shows a unigram stage and plain Muon does not, the "no unigram stage" result comes from flattening.
