@@ -132,6 +132,9 @@ for k in keys:
     ax[0].plot(st[ok], np.array(log['save_train'])[ok], color=COLOR[k[0]], lw=0.7, alpha=0.7, label=NAME[k[0]] if k[2] == seeds[0] else None)
 ax[0].set(xscale='log', xlabel='training step (log scale)', ylabel='training loss (nats)', title='(a) Training loss, 10 seeds per optimizer'); ax[0].legend(frameon=False)
 excess_panel(ax[1], 'js', '(b) Excess JS between optimizers (nats)')
+# the letter pair plateau, referred to throughout the write up
+ax[0].axhline(2.5, color='gray', ls='--', lw=0.7); ax[0].text(1.2, 2.3, 'plateau (letter pair stage)', fontsize=7, color='gray', va='top')
+ax[1].axvline(2.5, color='gray', ls='--', lw=0.7); ax[1].text(2.48, ax[1].get_ylim()[1] * 0.95, 'plateau', fontsize=7, color='gray', ha='right', va='top')
 fig.legend(*ax[1].get_legend_handles_labels(), loc='lower right', ncol=3, frameon=False, bbox_to_anchor=(1, 0))
 plt.tight_layout(pad=0.4, rect=(0, 0.11, 1, 1)); plt.savefig(f'{OUT}/figure.pdf'); plt.savefig(f'{OUT}/figure.png', dpi=300); plt.close()
 
