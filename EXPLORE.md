@@ -138,3 +138,33 @@ No claim is attached to the following. SGD minus Adam on seeds 5 to 9 is near ze
 signs, negative in 4 of 5 for (iii), and positive in 5 of 5 for (iv) with mean +.086. The Muon arms at half rate,
 with embeddings at 3 times the rate, and at momentum 0.9 show the same signs as plain Muon for (i) to (iv) in all
 of seeds 0 to 5 (`tokens_seeds0-5.out`). The half rate arm is smaller in size for (i), about -.07 against -.11.
+
+# Muon at a tenth of its hidden rate (written before the run, 2026-11-24)
+
+Arm `muonslow`: Muon with the hidden matrix rate at 0.003 (a tenth of the pick), its AdamW part unchanged at 0.0003,
+seeds 0 to 9, compared with the existing main runs at matched training loss (`compare()` of `plot_results.py`, pairs of
+different seeds, jackknife over seeds). Design and reviews: `local/analysis/r4/`.
+
+Numbers, each over loss 2.30 to 1.80 and also in the bands 2.60 to 2.40, 2.30 to 2.12, 2.10 to 1.80, 1.80 to 1.50:
+1. R = excess(arm, Adam) / excess(Muon, Adam), and the same against SGD. Excess behaves like a squared distance, so
+   the share of the distance that remains, the square root of R, is reported next to it.
+2. Q = excess(arm, Adam) / excess(SGD, Adam). It is about 4 for plain Muon.
+3. Steps to each loss, arm over plain Muon, and embedding movement since the start (`save_moved`), arm over plain Muon
+   and over Adam, at loss 2.2 and 1.3. The embedding lag is measured, not assumed.
+4. Weight norms of the hidden matrices, arm over plain Muon.
+5. The three n-gram markers of items 14 to 16: closest approach to the unigram model in the first 20 steps, distance to
+   the bigram model at the plateau, JS to the trigram model at loss 2.0.
+6. Singular values of the momentum buffer and of the applied update at every save (new in this arm).
+
+Prediction: R between 0.35 and 0.7 (from 0.814 at half rate, extended to a tenth); Q between 1.4 and 2.8.
+Readings, fixed now:
+- R at or above 0.5: most of the gap remains at a tenth of the rate. Muon stays the odd one out.
+- R below 0.5: most of the gap goes away at a tenth of the rate. The headline must say the Muon gap depends strongly
+  on its rate, and every claim is scoped to the tuned rate.
+- Q at or below 1: at a tenth of the rate Muon is no further from Adam than SGD is. The headline becomes "the Muon
+  gap is mainly a rate effect".
+- In every case R is the joint effect of the lower rate, 2 to 3 times more steps and a smaller embedding lag. The
+  arm cannot split them, so no sentence says a share of the gap "is set by the rate". No outcome supports a stability
+  claim.
+- Marker 5: if the arm shows a unigram stage like SGD and Adam, the "no unigram stage" result is about step size,
+  not about orthogonalization, and the preconditioner interpretation is dropped.
