@@ -16,9 +16,10 @@ LRS = json.load(open(f'{OUT}/lrs.json'))
 DEVICE = 'cuda' if torch.cuda.is_available() else 'cpu'
 x = np.array(LOSS_GRID); T = len(x)
 
-# muon arms: embeddings and output layer at 3 times adam's rate, momentum 0.9, and the hidden rate at a tenth.
+# muon arms: embeddings and output layer at 3 times adam's rate, momentum 0.9, the hidden rate at a tenth, and no
+# newton-schulz steps (at its own picked rate).
 # files carry the picked muon rate in their name
-ARMS = {'emb': 'muonemb', 'mom09': 'muonmom09', 'slow': 'muonslow'}
+ARMS = {'emb': 'muonemb', 'mom09': 'muonmom09', 'slow': 'muonslow', 'ns0': 'muonns0'}
 def load(o, which, s):
     path = f'{OUT}/{ARMS[which]}_lr{LRS[o]["best"]}_seed{s}' if which in ARMS else f'{OUT}/{o}_lr{LRS[o][which]}_seed{s}'
     if not os.path.exists(path + '.json'): return None
