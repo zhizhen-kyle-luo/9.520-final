@@ -11,6 +11,11 @@ EVERY, EVAL_ITERS, CHECK_ITERS = 100, 10, 4
 # step budgets differ because speeds differ about 30x: each run only needs to pass the lowest loss target, and
 # training adam or muon further only memorizes the 1 MB training text
 STEPS = {'sgd': 10000, 'adam': 3000, 'muon': 1500}
+# one more muon arm with its hidden rate divided by SLOW_FACTOR and its adam part unchanged. halving the rate
+# shrank the muon gap by a fifth, so this shows how much of the gap is left at a far lower rate. in the sweep
+# muon at 0.003 needed 1.7 to 3 times the steps of 0.03, so its step budget is larger. the largest eigenvalue is
+# read every SLOW_STEPS // LAM_POINTS steps, so a budget far above the steps used would leave few readings
+SLOW_FACTOR, SLOW_STEPS = 10, 2000
 # lr sweep: a rate is scored by how many steps it needs to reach SWEEP_TARGET, a loss inside the analysed range.
 # scoring by loss at step 1000 failed for sgd, whose runs were all still on the bigram plateau near 2.4 by then.
 # the sweep seed is not one of the analysis seeds
@@ -124,6 +129,12 @@ class Muon:
             b.mul_(s.mom).add_(p.grad)
             p.data.add_(s.orth(p, b), alpha=-s.lr)
     def state_dict(s): return {'buf': s.buf}
+    @torch.no_grad()
+    def spectra(s):
+        # singular values of every momentum buffer and of the update built from it (before the rate), in the
+        # order of hidden_mats. buffers are not saved at every loss, so this cannot be computed later. like the
+        # kept optimizer state, a reading can be one loss check newer than the weights it is saved with
+        return svals(parts(s.buf)), svals(parts([s.orth(p, b) for p, b in zip(s.p, s.buf)]))
     def zero_grad(s):
         for p in s.p: p.grad = None
 
@@ -289,7 +300,7 @@ def run(name, lr, seed, steps, adam_lr=None, save_logp=True, stop_at=None, sharp
                meta=dict(code=CODE, torch=torch.__version__, cuda=torch.version.cuda, date=time.strftime('%Y-%m-%d %H:%M:%S'),
                          gpu=torch.cuda.get_device_name() if DEVICE == 'cuda' else DEVICE, steps=steps, sharp=sharp,
                          cfg={k: v for k, v in globals().items() if k.isupper() and isinstance(v, (int, float, str, list, dict))}))
-    logps, svs, sv_deltas, weights, j = [], [], [], {}, 0   # j is the next grid target not yet crossed
+    logps, svs, sv_deltas, sv_bufs, sv_upds, weights, j = [], [], [], [], [], {}, 0   # j is the next grid target not yet crossed
     # the optimizer state kept with weights saved from the previous check is one check newer than the weights
     keep = lambda at, state: dict(step=at, state=cpu(model.state_dict()), **({'opt': cpu([o.state_dict() for o in opts])} if state else {}))
     def record(at, tl, ks, idx=None):
@@ -299,6 +310,7 @@ def run(name, lr, seed, steps, adam_lr=None, save_logp=True, stop_at=None, sharp
             with torch.no_grad(): logps.append(F.log_softmax(model(torch.cat([XE, XT])), -1).half().cpu())
             sv, sv_delta, linf, linf_delta, norm, moved = spectra(model, W0, other0)
             svs.append(sv); sv_deltas.append(sv_delta)
+            if name == 'muon': sv_buf, sv_upd = opts[0].spectra(); sv_bufs.append(sv_buf); sv_upds.append(sv_upd)
             log['save_step'].append(at); log['save_train'].append(tl); log['save_val'].append(eval_loss(model, 'val', CHECK_ITERS))
             log['save_linf'].append(linf); log['save_linf_delta'].append(linf_delta); log['save_norm'].append(norm); log['save_moved'].append(moved)
             resid, ent = internals(model, XE); log['save_resid'].append(resid); log['save_attn_ent'].append(ent)
@@ -355,7 +367,8 @@ def run(name, lr, seed, steps, adam_lr=None, save_logp=True, stop_at=None, sharp
     log['seconds'] = time.time() - t0
     print(f'{name} lr={lr} seed={seed} train {log["train"][-1]:.3f} val {log["val"][-1]:.3f} saves {len(logps)} '
           f'reached {log["reached"]} {"DIVERGED " if log["diverged"] else ""}time {time.time()-t0:.0f}s', flush=True)
-    return log, (dict(logp=torch.stack(logps), sv=torch.stack(svs), sv_delta=torch.stack(sv_deltas), weights=weights) if save_logp else None)
+    muon_sv = dict(sv_buf=torch.stack(sv_bufs), sv_upd=torch.stack(sv_upds)) if sv_bufs else {}
+    return log, (dict(logp=torch.stack(logps), sv=torch.stack(svs), sv_delta=torch.stack(sv_deltas), weights=weights, **muon_sv) if save_logp else None)
 
 def cached_run(path, *args, **kw):
     # colab can disconnect, so each finished run is saved and skipped on restart; the json is written last and
@@ -367,7 +380,7 @@ def cached_run(path, *args, **kw):
     log, saved = run(*args, **kw)
     if saved is not None:
         torch.save(saved['logp'], path + '_logprobs.pt')
-        torch.save({'sv': saved['sv'], 'sv_delta': saved['sv_delta']}, path + '_spectra.pt')
+        torch.save({k: saved[k] for k in ('sv', 'sv_delta', 'sv_buf', 'sv_upd') if k in saved}, path + '_spectra.pt')
         if saved['weights']: torch.save(saved['weights'], path + '_weights.pt')
     json.dump(log, open(path + '.tmp', 'w')); os.replace(path + '.tmp', path + '.json')
     return log
@@ -426,5 +439,9 @@ def main():
         cached_run(f'{OUT}/muonmom09_lr{lrs["muon"]["best"]}_seed{seed}', 'muon', lrs['muon']['best'], seed, STEPS['muon'],
                    adam_lr=lrs['adam']['best'], sharp=seed < 3, muon_mom=0.9)
     main_runs('best', SEEDS[8:]); main_runs('second', SEEDS_LR2[4:])
+    # all seeds, with weights and curvature, since this arm is compared with the main runs directly
+    for seed in SEEDS:
+        cached_run(f'{OUT}/muonslow_lr{lrs["muon"]["best"]}_seed{seed}', 'muon', lrs['muon']['best'] / SLOW_FACTOR, seed, SLOW_STEPS,
+                   adam_lr=lrs['adam']['best'], sharp=True, keep_weights=True)
 
 if __name__ == '__main__': main()

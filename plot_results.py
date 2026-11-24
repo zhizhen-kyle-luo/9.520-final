@@ -16,8 +16,9 @@ LRS = json.load(open(f'{OUT}/lrs.json'))
 DEVICE = 'cuda' if torch.cuda.is_available() else 'cpu'
 x = np.array(LOSS_GRID); T = len(x)
 
-# muon arms at the picked rate: embeddings and output layer at 3 times adam's rate, and momentum 0.9
-ARMS = {'emb': 'muonemb', 'mom09': 'muonmom09'}
+# muon arms: embeddings and output layer at 3 times adam's rate, momentum 0.9, and the hidden rate at a tenth.
+# files carry the picked muon rate in their name
+ARMS = {'emb': 'muonemb', 'mom09': 'muonmom09', 'slow': 'muonslow'}
 def load(o, which, s):
     path = f'{OUT}/{ARMS[which]}_lr{LRS[o]["best"]}_seed{s}' if which in ARMS else f'{OUT}/{o}_lr{LRS[o][which]}_seed{s}'
     if not os.path.exists(path + '.json'): return None
@@ -26,7 +27,7 @@ def load(o, which, s):
     return log, torch.load(path + '_logprobs.pt', weights_only=True)[:, :16].clone()   # the 16 val windows; 4 train windows follow
 
 # a run is keyed (optimizer, 'best' or 'second', seed); missing runs are skipped so partial results can be plotted
-runs = {(o, w, s): r for o in OPTS for w, seeds in [('best', SEEDS), ('second', SEEDS_LR2)] + [(a, SEEDS_LR2) for a in ARMS if o == 'muon']
+runs = {(o, w, s): r for o in OPTS for w, seeds in [('best', SEEDS), ('second', SEEDS_LR2)] + [(a, SEEDS) for a in ARMS if o == 'muon']
         for s in seeds if (r := load(o, w, s)) is not None}
 keys = list(runs); R = len(keys)
 def group(o, w, seeds): return [keys.index((o, w, s)) for s in seeds]
