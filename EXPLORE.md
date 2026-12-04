@@ -195,3 +195,34 @@ Readings, fixed now:
 - If no rate reaches loss 1.5 within the sweep budget, the arm is reported as "does not train in this budget" and
   nothing else is read from it.
 - If the arm shows a unigram stage and plain Muon does not, the "no unigram stage" result comes from flattening.
+
+# Muon without flattening at longer steps (written before the run, 2026-12-04)
+
+Why: the `muonns0` arm ran at rate 0.03, like plain Muon. But its update has Frobenius norm 1 per matrix and plain
+Muon's about sqrt(384), so its steps were about 20 times shorter. That arm therefore changed flattening and step
+length together, and "the unigram stage returns without flattening" could be step length alone.
+
+Run (`ns0_long.py`): the same arm at rates 0.1, 0.2, 0.4, 0.6 and 1.0, seeds 0 to 4, 100 steps, predictions saved at
+steps 0 to 20 and every 5 to 100. Rate 0.6 matches plain Muon's Frobenius step length (0.03 x sqrt(384)); the others
+bracket it. Nothing else changes.
+
+Already known when this was written: the rate sweep on seed 100 logged the loss only. At rates 0.3 and 1.0 the arm
+was at loss 3.38 and 3.40 after 10 steps and still above 3.2 after 70, where plain Muon was at 2.65 after 10. So
+longer steps without flattening were not faster. No predictions were saved, so the unigram stage was not measured.
+
+Numbers, per rate, mean over the 5 seeds:
+- U = closest approach to the unigram model in steps 0 to 20 (JS, as for the other arms: plain Muon 0.095, Adam
+  0.008, SGD 0.016, the arm at 0.03: 0.009).
+- O = overlap of the unigram and bigram steps from `local/analysis/staircase/coef.py` (plain Muon 0.185, SGD 0.010,
+  Adam -0.003).
+- Loss after steps 1, 10 and 20, against plain Muon's 3.36 after step 1.
+
+Readings, fixed now:
+- U below 0.03 and O below 0.1 at every rate from 0.2 to 1.0: step length does not remove the unigram stage.
+  Flattening does.
+- U at or above 0.08 at the rate whose loss after step 1 is nearest plain Muon's: step length alone removes the
+  stage. The flattening claim is withdrawn.
+- U rising with the rate but below 0.08: partial. Report the numbers, no causal sentence.
+- A rate whose loss is above 4.0 after step 20 or not finite is reported as unstable and not read.
+
+Guess: 85% the first reading, 10% partial, 5% the second.
