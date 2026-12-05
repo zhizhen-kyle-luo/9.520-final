@@ -334,3 +334,19 @@ Changes after the GPT review, fixed before the run:
 - Not licensed: a high Q challenges an explanation by step count alone, not every effect of rate. A low Q does
   not prove that speed carries the gap. In between establishes neither.
 - Script: `slow_flat.py`. The arm without flattening is called the raw arm above.
+
+# Flat against raw at the same step and loss, from saved runs (2026-12-04)
+
+No new run. The tenth rate Muon arm (flat, slow) and the arm without Newton Schulz steps (raw) have the same mean
+training loss after 3 steps (3.38 and 3.37). Prediction and rule were written in the round 5 design before the
+bigram weights of either arm had been computed: D3 = bigram weight of the slow flat arm minus the raw arm at step 3,
+predicted +0.15 (range 0.08 to 0.25); "shape" if D3 is at or above 0.08 in the mean, above 0 in at least 9 of 10
+seeds, and of the same sign at each arm's save nearest loss 3.30.
+
+Result (`local/analysis/staircase/first_steps.out`, 10 seeds): D3 = +0.151 (seeds +0.134 to +0.182), above 0 in 10 of
+10. Bigram weight 0.205 against 0.053. At the save nearest loss 3.30 the difference is +0.204 (+0.149 to +0.233), 10
+of 10. Reading: shape. A flat update carries bigram weight at the step count and loss of a raw one.
+
+Limits: the loss match at step 3 holds in the mean only (paired difference -0.064 to +0.050) and is a crossing of
+two curves, not a control. At the same loss the slow flat arm has less unigram weight (0.72 against 0.84), so the
+loss is split differently. At loss 3.30 the steps differ (3.7 against 8.8). Momentum history differs.
