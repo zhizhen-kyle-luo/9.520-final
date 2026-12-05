@@ -361,3 +361,20 @@ both 0.0005 and 0.001 are run on seeds 0 to 9, so the raw arm's step count is br
 rule's pick 0.0005 is the main reading. The step match is then checked on the 10 seeds with the fine saves, per
 rate. A rate outside 25% there is read as "partial" only. If the two rates give different readings, the result is
 "partial".
+
+# Result of the flattening dose run (2026-12-04, job 31688690, 60 runs, `local/analysis/staircase/ns_dose_read.out`)
+
+Reading by the fixed rules: inconclusive. Not Switch (mean U at 1 step, rate 0.03, is 0.0385, below 0.08). Not Graded:
+U and B are not strictly ordered 1 < 2 < 3 < 4 at any rate, because 4 steps does not exceed 3. The sign test alone
+passes (U at 4 steps above U at 1 step in 15 of 15 seed and rate pairs). No run is unstable.
+
+Mean U over 5 seeds, for 1, 2, 3, 4 steps: rate 0.01: 0.040, 0.064, 0.081, 0.068. Rate 0.03: 0.039, 0.073, 0.097,
+0.092. Rate 0.1: 0.017, 0.067, 0.087, 0.092. Mean B at rate 0.03: 0.067, 0.142, 0.271, 0.224. Reference on the same
+seeds: 0 steps at 0.03 U 0.0087, B -0.003; 5 steps at 0.03 U 0.097, B 0.269.
+
+What the numbers show without a rule behind it: U and B rise from 1 to 3 steps at every rate and then level off,
+with 3 steps already at plain Muon's values. The break in order is 3 against 4 steps and lies inside the seed range.
+The guess was right at 1, 3 and 4 steps and low at 2. Neither named outcome occurred.
+
+Not shown: step count, speed and update length move together here. The update norm and stable rank at step 1 were
+not computed.
