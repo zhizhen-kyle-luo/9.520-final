@@ -246,3 +246,162 @@ after 10), and no rate brings its loss after step 1 (3.63 to 3.74) near plain Mu
 from step length but not from training speed. The runs stop at step 100, so nothing is known past loss 3.0.
 
 Correction: sqrt(384) is the norm of a fully flattened update. Plain Muon with 5 Newton Schulz steps falls short of it, so rate 0.6 is an upper bound on the matching rate, and the rates 0.1 to 1.0 bracket the true one. The reading does not change.
+
+# Muon with 1 to 4 flattening steps (written before the run, 2026-12-04)
+
+Why: flattening has only been tested all or nothing (0 or 5 Newton Schulz steps). With 0 steps the unigram stage is
+there at every step length (section above); with 5 it is gone. If the stage fades gradually as steps are added, that
+ties it to the amount of flattening more firmly than one on/off contrast.
+
+Run (`ns_dose.py`): Muon at rate 0.03 with 1, 2, 3 and 4 Newton Schulz steps, seeds 0 to 4, 100 steps, predictions
+saved at steps 0 to 20 and every 5 to 100. Nothing else changes. Compared with 0 steps (rate 0.03, 10 seeds, and the
+long step runs) and 5 steps (plain Muon, 10 seeds).
+
+Numbers, per step count, mean over 5 seeds with lowest and highest seed:
+- U = closest approach to the unigram model in steps 0 to 20 (0 steps: 0.0085; 5 steps: 0.095).
+- B = bigram coefficient after step 1 from `coef.py` (0 steps at long rates: -0.04 to -0.06; 5 steps: 0.26).
+- F = how flat the first update is: stable rank of the update at step 1, averaged over hidden matrices, from the
+  saved spectra. Loss after steps 1, 10, 20 as the speed reading.
+
+Readings, fixed now:
+- Graded: U and B both rise with the step count without a reversal larger than the seed range, and at least one of
+  1 to 4 steps sits strictly between the 0 and 5 step values with no seed overlap on either side. Then the stage
+  fades with the amount of flattening.
+- Switch: U at 1 step is already at or above 0.08. Then any flattening removes the stage, and "amount" is not shown.
+- No pattern: a reversal larger than the seed range. Report the numbers, no sentence about amount.
+- In every case speed also rises with the step count, so this run cannot separate flattening from speed. It can
+  only show whether the stage tracks the dose.
+- A run with loss above 4.0 after step 20 or not finite is unstable and not read.
+
+Guess: one Newton Schulz step multiplies small singular values by about 3.4, so even 1 step flattens a lot.
+U about 0.02 to 0.04 at 1 step, 0.05 to 0.07 at 2, 0.08 or more at 3 and 4. Graded 55%, switch 35%, no pattern 10%.
+
+Changes after a design review (GPT, before the run), which replace the readings above where they differ:
+- The step count also changes the update length, and the long step result rules out length alone only at 0 steps.
+  Matching the length per matrix needs a change to `train.py`, so each step count is instead run at rates 0.01, 0.03
+  and 0.1 (60 runs). A reading counts only if it holds at all 3 rates.
+- All comparisons use seeds 0 to 4, including the 0 step arm at 0.03 and plain Muon.
+- Switch is checked first: mean U at 1 step at or above 0.08 at rate 0.03.
+- Graded, if not Switch: mean U and mean B are both ordered 1 < 2 < 3 < 4 at each rate, and a sign test over the 15
+  seed and rate pairs of U(4) minus U(1) is positive in at least 13. Anything else is inconclusive.
+- Also reported: update norm and stable rank at step 1, the overlap from `coef.py`, losses, and any unstable run.
+- Not licensed in any outcome: flattening as a cause separate from speed. Switch means 1 step is enough for the
+  threshold, not that any flattening is.
+
+# Flat Muon slowed to the speed of the arm without flattening (written before the run, 2026-12-04)
+
+Design from a full reading of the project documents and prior work, then a GPT review. A one step replay was
+considered and rejected by the review (one update at the start does not speak to the stage or the later gap).
+Sources cited below by short names: ARMS = local/analysis/r4/arms/arms.out, RF = local/paper/src/results_full.tex,
+PK = local/paper/PARKED.md, LOG = run logs.
+
+
+Question. When a flat arm needs as many steps as the raw arm, does it still miss the unigram stage and still differ from Adam between loss 2.30 and 1.80?
+
+Intervention. No change to `train.py`. A launch script that calls `cached_run(..., 'muon', lr, seed, 8000, adam_lr=0.0003, sharp=True, keep_weights=True)` with a hidden rate far below 0.003.
+- Pilot on seed 100: rates 0.0003, 0.0005, 0.001, 0.002, sweep mode (`save_logp=False, stop_at=1.4`), 4,000 steps at most.
+- Pick, fixed now: the rate whose steps to loss 1.5 are nearest 730, the raw arm's number on seed 100 (LOG. Muon needs 180, the slow arm's rate 340, Adam 660, PK:39-45). Accept if its steps to 2.2 and 1.8 are within 25% of the raw arm's. If none is, run the nearest and report "speed not matched".
+- Then seeds 0 to 9 at the picked rate, with all the usual saves.
+
+Measured, with `arms.py` unchanged. Excess to Adam over the SGD and Adam excess (Q), excess to the raw arm over Adam's excess to Muon, both over loss 2.30 to 1.80 and the four bands. U, a_2 after step 1, the overlap. Steps to each loss and token embedding movement, to confirm the match.
+
+Cost. Pilot 4 runs of at most 260 s, 17 minutes. Main: 10 runs of 320 to 440 s if as long as the raw arm, 55 to 75 minutes. About 1.5 GPU hours.
+
+Confounds. Removes: step count, and with it data seen, and the lag of the Adam part (to be confirmed by `save_moved`). The slow arm changed hidden rate, step count and embedding lag together (RF:125); C3 fixes the last two against the raw arm. Leaves: the hidden rate itself. In the flat family rate and speed are one knob. The hidden matrices move very little per step, so the Adam part does more of the early work. Step length is not matched and cannot be, since two updates equal in shape and length are the same update.
+
+Predictions.
+- Q. Each halving so far kept about 0.81 of the excess (ARMS:2,9: 0.814 at half, 0.522 at a tenth). Carried to a rate near 0.0005 that gives 0.29 of Muon's excess, Q about 1.1 (plain Muon 3.74, raw arm 0.23, ARMS:24,36). Q at or above 0.75: 50%. Q at or below 0.4: 20%. Between: 30%.
+- U. 0.095, 0.082, 0.054 at rates 0.03, 0.015, 0.003. Carried on, about 0.02. U below 0.03: 55%. U at or above 0.05: 15%. Between: 30%.
+
+Decision rules, fixed now.
+- Q at or above 0.75 and excess to the raw arm at or above 0.25 of Adam's excess to Muon: at the raw arm's speed a flat arm still predicts differently. Shape matters apart from speed and data seen.
+- Q at or below 0.4: at matched speed the later gap is gone. The paper says the gap goes with Muon's speed, and flattening is how Muon gets that speed.
+- Between: partial, numbers only.
+- U below 0.03: the unigram stage returns in a flat arm once it is slow. Then "no unigram stage" is a property of flat and fast together. U at or above 0.05: the stage stays away at matched speed. U between: partial.
+- Q at or above 0.75 but excess to the raw arm below 0.25 of Adam's excess to Muon: partial.
+- If speed is not matched within 25%, only "partial" can be read.
+
+Paper sentence. First rule: "Slowed to the step count of the arm without Newton Schulz steps, Muon still has an excess to Adam of Q times the SGD and Adam excess." Second: "Slowed to that step count, Muon's excess to Adam falls to Q, so we attribute the gap to speed and not to flattening alone."
+
+What could go wrong. No rate in the grid matches. At very low hidden rates the run may behave like training the embeddings and output layer alone. A fast Muon run thinned the matched targets in the pilot (0.009 to 0.011 nats per step near loss 2.2 at rate 0.01, `local/review/round3_launch/SUMMARY.md`:5). A slow arm is the easy case for matching. One more arm of numbers to verify.
+
+
+Changes after the GPT review, fixed before the run:
+- The step match is checked on the analysis seeds across loss 2.30 to 1.80, not only on the pilot seed. If it
+  fails there, only "partial" can be read.
+- Early loss per step (steps 1 to 20) is compared with the arm without flattening before U is interpreted.
+- Paired seed uncertainty is reported, and how far the Adam trained parameters moved.
+- Not licensed: a high Q challenges an explanation by step count alone, not every effect of rate. A low Q does
+  not prove that speed carries the gap. In between establishes neither.
+- Script: `slow_flat.py`. The arm without flattening is called the raw arm above.
+
+# Flat against raw at the same step and loss, from saved runs (2026-12-04)
+
+No new run. The tenth rate Muon arm (flat, slow) and the arm without Newton Schulz steps (raw) have the same mean
+training loss after 3 steps (3.38 and 3.37). Prediction and rule were written in the round 5 design before the
+bigram weights of either arm had been computed: D3 = bigram weight of the slow flat arm minus the raw arm at step 3,
+predicted +0.15 (range 0.08 to 0.25); "shape" if D3 is at or above 0.08 in the mean, above 0 in at least 9 of 10
+seeds, and of the same sign at each arm's save nearest loss 3.30.
+
+Result (`local/analysis/staircase/first_steps.out`, 10 seeds): D3 = +0.151 (seeds +0.134 to +0.182), above 0 in 10 of
+10. Bigram weight 0.205 against 0.053. At the save nearest loss 3.30 the difference is +0.204 (+0.149 to +0.233), 10
+of 10. Reading: shape. A flat update carries bigram weight at the step count and loss of a raw one.
+
+Limits: the loss match at step 3 holds in the mean only (paired difference -0.064 to +0.050) and is a crossing of
+two curves, not a control. At the same loss the slow flat arm has less unigram weight (0.72 against 0.84), so the
+loss is split differently. At loss 3.30 the steps differ (3.7 against 8.8). Momentum history differs.
+
+Pilot (seed 100, job 31696127, loss logged every 100 steps). First logged step at or below loss 2.2, 1.8, 1.5:
+raw arm 300, 500, 800. Rate 0.0003: 500, 900, 1200. Rate 0.0005: 400, 600, 900. Rate 0.001: 300, 400, 600.
+Rate 0.002: 200, 300, not reached by its stop.
+
+Pick by the fixed rule (nearest at loss 1.5): 0.0005. The 25% check cannot be resolved at 100 step logging: 0.0005
+is 33% over at loss 2.2 and 20% over at 1.8, 0.001 is equal at 2.2 and 20% under at 1.8. Added before any main run:
+both 0.0005 and 0.001 are run on seeds 0 to 9, so the raw arm's step count is bracketed over loss 2.30 to 1.80. The
+rule's pick 0.0005 is the main reading. The step match is then checked on the 10 seeds with the fine saves, per
+rate. A rate outside 25% there is read as "partial" only. If the two rates give different readings, the result is
+"partial".
+
+# Result of the flattening dose run (2026-12-04, job 31688690, 60 runs, `local/analysis/staircase/ns_dose_read.out`)
+
+Reading by the fixed rules: inconclusive. Not Switch (mean U at 1 step, rate 0.03, is 0.0385, below 0.08). Not Graded:
+U and B are not strictly ordered 1 < 2 < 3 < 4 at any rate, because 4 steps does not exceed 3. The sign test alone
+passes (U at 4 steps above U at 1 step in 15 of 15 seed and rate pairs). No run is unstable.
+
+Mean U over 5 seeds, for 1, 2, 3, 4 steps: rate 0.01: 0.040, 0.064, 0.081, 0.068. Rate 0.03: 0.039, 0.073, 0.097,
+0.092. Rate 0.1: 0.017, 0.067, 0.087, 0.092. Mean B at rate 0.03: 0.067, 0.142, 0.271, 0.224. Reference on the same
+seeds: 0 steps at 0.03 U 0.0087, B -0.003; 5 steps at 0.03 U 0.097, B 0.269.
+
+What the numbers show without a rule behind it: U and B rise from 1 to 3 steps at every rate and then level off,
+with 3 steps already at plain Muon's values. The break in order is 3 against 4 steps and lies inside the seed range.
+The guess was right at 1, 3 and 4 steps and low at 2. Neither named outcome occurred.
+
+Not shown: step count, speed and update length move together here. The update norm and stable rank at step 1 were
+not computed.
+
+# Result of the slowed flat Muon arm (2026-12-04, jobs 31697002 and 31697003, `local/analysis/r4/arms/slowflat.out`)
+
+Reading by the fixed rules: partial for Q and partial for U. Rate 0.0005 (the rule's pick) fails the speed check on
+the 10 seeds (1.20 to 1.27 times the raw arm's steps over loss 2.30 to 1.80, limit 1.25), so only "partial" can be
+read from it. Rate 0.001 passes (0.81 to 0.90).
+
+Numbers, 10 seeds, loss 2.30 to 1.80, for rates 0.0005 and 0.001:
+- Q (excess to Adam over the SGD and Adam excess): 2.624 +- 0.152 and 2.172 +- 0.137. Plain Muon 3.74, tenth rate
+  1.95, raw arm 0.23.
+- Excess to the raw arm over Adam's excess to Muon: 0.755 +- 0.014 and 0.625 +- 0.011, positive in 10 of 10 seeds.
+- U: 0.0259 (seeds 0.0189 to 0.0298) and 0.0336 (0.0250 to 0.0396). Plain Muon 0.095, tenth rate 0.054, raw 0.0085.
+- Bigram weight after step 1: 0.015 and 0.029 (unigram weight 0.13 and 0.17). Overlap 0.093 and 0.109.
+- Trigram JS at loss 2.0: 0.099 and 0.093, at Adam's level (0.096), not plain Muon's (0.064).
+- Token embedding moved, relative to Adam at loss 2.2: 1.35 and 1.08.
+
+Predictions: the most likely buckets held (Q at or above 0.75; U below 0.03 at 0.0005). The point guess for Q (1.1)
+was far off: Q does not keep falling with the rate, it rises again below the tenth rate (1.95, 2.17, 2.62).
+
+What the numbers show without a rule behind it: at about the raw arm's step count, a flat arm still differs from
+Adam by more than twice the SGD and Adam excess, where the raw arm differs by 0.23 of it. Its closest approach to
+the unigram model is 3 to 4 times nearer than plain Muon's, and 3 to 4 times further than the raw arm's.
+
+Against: these slow arms are as far from plain Muon as Adam is (1.28 and 1.08 of Adam's excess to Muon), and their
+trigram distance is Adam's. So their gap to Adam is not plain Muon's gap made smaller. At these rates the hidden
+matrices move little and the Adam trained parameters move more than in Adam, the risk named before the run. Not
+licensed: a high Q challenges an explanation by step count alone, not every effect of rate.
