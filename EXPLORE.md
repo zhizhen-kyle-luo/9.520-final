@@ -350,3 +350,14 @@ of 10. Reading: shape. A flat update carries bigram weight at the step count and
 Limits: the loss match at step 3 holds in the mean only (paired difference -0.064 to +0.050) and is a crossing of
 two curves, not a control. At the same loss the slow flat arm has less unigram weight (0.72 against 0.84), so the
 loss is split differently. At loss 3.30 the steps differ (3.7 against 8.8). Momentum history differs.
+
+Pilot (seed 100, job 31696127, loss logged every 100 steps). First logged step at or below loss 2.2, 1.8, 1.5:
+raw arm 300, 500, 800. Rate 0.0003: 500, 900, 1200. Rate 0.0005: 400, 600, 900. Rate 0.001: 300, 400, 600.
+Rate 0.002: 200, 300, not reached by its stop.
+
+Pick by the fixed rule (nearest at loss 1.5): 0.0005. The 25% check cannot be resolved at 100 step logging: 0.0005
+is 33% over at loss 2.2 and 20% over at 1.8, 0.001 is equal at 2.2 and 20% under at 1.8. Added before any main run:
+both 0.0005 and 0.001 are run on seeds 0 to 9, so the raw arm's step count is bracketed over loss 2.30 to 1.80. The
+rule's pick 0.0005 is the main reading. The step match is then checked on the 10 seeds with the fine saves, per
+rate. A rate outside 25% there is read as "partial" only. If the two rates give different readings, the result is
+"partial".
