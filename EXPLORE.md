@@ -378,3 +378,30 @@ The guess was right at 1, 3 and 4 steps and low at 2. Neither named outcome occu
 
 Not shown: step count, speed and update length move together here. The update norm and stable rank at step 1 were
 not computed.
+
+# Result of the slowed flat Muon arm (2026-12-04, jobs 31697002 and 31697003, `local/analysis/r4/arms/slowflat.out`)
+
+Reading by the fixed rules: partial for Q and partial for U. Rate 0.0005 (the rule's pick) fails the speed check on
+the 10 seeds (1.20 to 1.27 times the raw arm's steps over loss 2.30 to 1.80, limit 1.25), so only "partial" can be
+read from it. Rate 0.001 passes (0.81 to 0.90).
+
+Numbers, 10 seeds, loss 2.30 to 1.80, for rates 0.0005 and 0.001:
+- Q (excess to Adam over the SGD and Adam excess): 2.624 +- 0.152 and 2.172 +- 0.137. Plain Muon 3.74, tenth rate
+  1.95, raw arm 0.23.
+- Excess to the raw arm over Adam's excess to Muon: 0.755 +- 0.014 and 0.625 +- 0.011, positive in 10 of 10 seeds.
+- U: 0.0259 (seeds 0.0189 to 0.0298) and 0.0336 (0.0250 to 0.0396). Plain Muon 0.095, tenth rate 0.054, raw 0.0085.
+- Bigram weight after step 1: 0.015 and 0.029 (unigram weight 0.13 and 0.17). Overlap 0.093 and 0.109.
+- Trigram JS at loss 2.0: 0.099 and 0.093, at Adam's level (0.096), not plain Muon's (0.064).
+- Token embedding moved, relative to Adam at loss 2.2: 1.35 and 1.08.
+
+Predictions: the most likely buckets held (Q at or above 0.75; U below 0.03 at 0.0005). The point guess for Q (1.1)
+was far off: Q does not keep falling with the rate, it rises again below the tenth rate (1.95, 2.17, 2.62).
+
+What the numbers show without a rule behind it: at about the raw arm's step count, a flat arm still differs from
+Adam by more than twice the SGD and Adam excess, where the raw arm differs by 0.23 of it. Its closest approach to
+the unigram model is 3 to 4 times nearer than plain Muon's, and 3 to 4 times further than the raw arm's.
+
+Against: these slow arms are as far from plain Muon as Adam is (1.28 and 1.08 of Adam's excess to Muon), and their
+trigram distance is Adam's. So their gap to Adam is not plain Muon's gap made smaller. At these rates the hidden
+matrices move little and the Adam trained parameters move more than in Adam, the risk named before the run. Not
+licensed: a high Q challenges an explanation by step count alone, not every effect of rate.
