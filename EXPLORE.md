@@ -244,3 +244,5 @@ model, where plain Muon stays 0.095 away. Step length alone does not remove the 
 What this does not show: the arm is far slower in loss at every rate (3.06 to 3.17 after 100 steps, plain Muon 2.65
 after 10), and no rate brings its loss after step 1 (3.63 to 3.74) near plain Muon's 3.36. So flattening is separated
 from step length but not from training speed. The runs stop at step 100, so nothing is known past loss 3.0.
+
+Correction: sqrt(384) is the norm of a fully flattened update. Plain Muon with 5 Newton Schulz steps falls short of it, so rate 0.6 is an upper bound on the matching rate, and the rates 0.1 to 1.0 bracket the true one. The reading does not change.
