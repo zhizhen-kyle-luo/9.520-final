@@ -333,4 +333,4 @@ Changes after the GPT review, fixed before the run:
 - Paired seed uncertainty is reported, and how far the Adam trained parameters moved.
 - Not licensed: a high Q challenges an explanation by step count alone, not every effect of rate. A low Q does
   not prove that speed carries the gap. In between establishes neither.
-- Script: . The arm without flattening is called the raw arm above.
+- Script: `slow_flat.py`. The arm without flattening is called the raw arm above.
