@@ -16,6 +16,8 @@ STEPS = {'sgd': 10000, 'adam': 3000, 'muon': 1500}
 # the sweep seed is not one of the analysis seeds
 SWEEP_STEPS = {'sgd': 5000, 'adam': 2000, 'muon': 800}
 SWEEP_TARGET, SWEEP_SEED = 1.5, 100
+# sweep runs go on to SWEEP_STOP so the pick can be checked at the other SWEEP_CHECKS targets; only SWEEP_TARGET picks
+SWEEP_STOP, SWEEP_CHECKS = 1.4, [1.8, 1.7, 1.6, 1.5, 1.4]
 SWEEP = {'sgd': [0.001, 0.002, 0.003, 0.005, 0.01, 0.03], 'adam': [1e-4, 3e-4, 1e-3, 3e-3, 1e-2], 'muon': [0.003, 0.01, 0.03, 0.1, 0.3]}
 # 10 seeds at the picked rate, 6 at half that rate (lr control, reported as an effect size). the permutation
 # test swaps labels within seed pairs, so its smallest p is 2/2^n
@@ -125,7 +127,7 @@ class Muon:
     def zero_grad(s):
         for p in s.p: p.grad = None
 
-def make_opt(name, model, lr, adam_lr=None):
+def make_opt(name, model, lr, adam_lr=None, muon_mom=0.95):
     is_hidden = lambda n, p: p.ndim == 2 and n.startswith('blocks.')
     hidden = [p for n, p in model.named_parameters() if is_hidden(n, p)]
     rest = [p for n, p in model.named_parameters() if not is_hidden(n, p)]
@@ -133,7 +135,7 @@ def make_opt(name, model, lr, adam_lr=None):
     # beta2 0.99 as in nanoGPT shakespeare_char, since few tokens per step make the squared-gradient estimate noisy
     if name == 'adam': return [torch.optim.AdamW(model.parameters(), lr=lr, betas=(0.9, 0.99), weight_decay=0.0)]
     # plan: non-hidden params on AdamW at Adam's LR, so Adam and Muon differ only on the hidden matrices
-    if name == 'muon': return [Muon(hidden, lr), torch.optim.AdamW(rest, lr=adam_lr, betas=(0.9, 0.99), weight_decay=0.0)]
+    if name == 'muon': return [Muon(hidden, lr, muon_mom), torch.optim.AdamW(rest, lr=adam_lr, betas=(0.9, 0.99), weight_decay=0.0)]
 
 @torch.no_grad()
 def eval_loss(model, split, iters):
@@ -264,14 +266,15 @@ def step_curvature(model, x, y, old, x2, y2, plain=None):
     by = {k: torch.stack([(s * t).sum() for s, t in zip(parts(a), parts(b))]).tolist() for k, (a, b) in pairs.items()}
     return dict({k: sum(v) for k, v in by.items()}, loss=loss.item(), loss_after=after, by_param=by)
 
-def run(name, lr, seed, steps, adam_lr=None, save_logp=True, stop_at=None, sharp=False, keep_weights=False):
+def run(name, lr, seed, steps, adam_lr=None, save_logp=True, stop_at=None, sharp=False, keep_weights=False, muon_mom=0.95):
     """train one run and return its loss curve, plus held-out log-probs and weight spectra at every save
     a save happens where training loss first crosses each LOSS_GRID target and at the fixed early STEP_SAVES
     seed k fixes both init and data order, so seed k of every optimizer shares them (plan, seed control)
     grid_save[j] is the index of the save used for grid target j, or -1 if the run never reached it
-    with stop_at (lr sweep) nothing is saved and the run ends at the first step whose loss is at or below it
+    with stop_at (lr sweep) nothing is saved, the loss is logged every 10 steps in check, reached is the first step at or
+    below SWEEP_TARGET, and the run ends at the first step at or below stop_at
     a run whose loss goes non-finite stops early and is marked diverged"""
-    torch.manual_seed(seed); model = GPT().to(DEVICE); opts = make_opt(name, model, lr, adam_lr)
+    torch.manual_seed(seed); model = GPT().to(DEVICE); opts = make_opt(name, model, lr, adam_lr, muon_mom)
     g = torch.Generator().manual_seed(1000 + seed)
     # second batch stream for the noise estimate and start direction for the power iteration: own generators, so
     # the training batches stay the same with and without measuring
@@ -279,7 +282,7 @@ def run(name, lr, seed, steps, adam_lr=None, save_logp=True, stop_at=None, sharp
     top = [torch.randn(p.shape, generator=torch.Generator().manual_seed(seed)).to(DEVICE) for p in model.parameters()]
     W0 = [w.detach().float().clone() for w in hidden_mats(model)]
     other0 = {n: p.detach().float().clone() for n, p in model.named_parameters() if n in ('tok.weight', 'pos.weight', 'head.weight')}
-    log = dict(name=name, lr=lr, seed=seed, adam_lr=adam_lr, step=[], train=[], val=[], diverged=False, reached=None,
+    log = dict(name=name, lr=lr, seed=seed, adam_lr=adam_lr, muon_mom=muon_mom, check=[], step=[], train=[], val=[], diverged=False, reached=None,
                save_step=[], save_train=[], save_val=[], save_linf=[], save_linf_delta=[], save_norm=[], save_moved=[],
                grid_save=[-1] * len(LOSS_GRID), sharp=[], batch_loss=[], grad_norm=[], grad_dot=[], lam=[],
                save_resid=[], save_attn_ent=[], parts=[m for n, p in model.named_parameters() for m, _ in zip([n + c for c in ('.q', '.k', '.v')] if n.endswith('qkv.weight') else [n], parts([p]))],
@@ -287,30 +290,48 @@ def run(name, lr, seed, steps, adam_lr=None, save_logp=True, stop_at=None, sharp
                          gpu=torch.cuda.get_device_name() if DEVICE == 'cuda' else DEVICE, steps=steps, sharp=sharp,
                          cfg={k: v for k, v in globals().items() if k.isupper() and isinstance(v, (int, float, str, list, dict))}))
     logps, svs, sv_deltas, weights, j = [], [], [], {}, 0   # j is the next grid target not yet crossed
-    keep = lambda state: dict(step=it, state=cpu(model.state_dict()), **({'opt': cpu([o.state_dict() for o in opts])} if state else {}))
-    gprev = None
+    # the optimizer state kept with weights saved from the previous check is one check newer than the weights
+    keep = lambda at, state: dict(step=at, state=cpu(model.state_dict()), **({'opt': cpu([o.state_dict() for o in opts])} if state else {}))
+    def record(at, tl, ks, idx=None):
+        # saves predictions and measurements of the model as it is now (unless idx says it was saved already)
+        # and assigns that save to grid targets ks; returns the save index
+        if idx is None:
+            with torch.no_grad(): logps.append(F.log_softmax(model(torch.cat([XE, XT])), -1).half().cpu())
+            sv, sv_delta, linf, linf_delta, norm, moved = spectra(model, W0, other0)
+            svs.append(sv); sv_deltas.append(sv_delta)
+            log['save_step'].append(at); log['save_train'].append(tl); log['save_val'].append(eval_loss(model, 'val', CHECK_ITERS))
+            log['save_linf'].append(linf); log['save_linf_delta'].append(linf_delta); log['save_norm'].append(norm); log['save_moved'].append(moved)
+            resid, ent = internals(model, XE); log['save_resid'].append(resid); log['save_attn_ent'].append(ent)
+            idx = len(logps) - 1
+        for k in ks:
+            log['grid_save'][k] = idx
+            if keep_weights and LOSS_GRID[k] in WEIGHT_LOSSES: weights[LOSS_GRID[k]] = keep(at, LOSS_GRID[k] in STATE_LOSSES)
+        return idx
+    gprev, prev = None, None   # prev: step, loss, save index and weights at the previous loss check
     t0 = time.time()
     for it in range(steps + 1):
         if it % EVERY == 0 or it == steps:
             model.eval(); tl, vl = eval_loss(model, 'train', EVAL_ITERS), eval_loss(model, 'val', EVAL_ITERS); model.train()
             log['step'].append(it); log['train'].append(tl); log['val'].append(vl)
             if not math.isfinite(tl): log['diverged'] = True; break
-        if stop_at is not None and it % 10 == 0 and eval_loss(model, 'train', CHECK_ITERS) <= stop_at:
-            log['reached'] = it; break
+        if stop_at is not None and it % 10 == 0:
+            tl = eval_loss(model, 'train', CHECK_ITERS); log['check'].append([it, tl])
+            if log['reached'] is None and tl <= SWEEP_TARGET: log['reached'] = it
+            if tl <= stop_at: break
         if save_logp and it % check_every(it) == 0 and (j < len(LOSS_GRID) or it in STEP_SAVES):
             model.eval(); tl = eval_loss(model, 'train', CHECK_ITERS)
             if not math.isfinite(tl): log['diverged'] = True; break
-            if it in STEP_SAVES or (j < len(LOSS_GRID) and tl <= LOSS_GRID[j]):
-                with torch.no_grad(): logps.append(F.log_softmax(model(torch.cat([XE, XT])), -1).half().cpu())
-                sv, sv_delta, linf, linf_delta, norm, moved = spectra(model, W0, other0)
-                svs.append(sv); sv_deltas.append(sv_delta)
-                log['save_step'].append(it); log['save_train'].append(tl); log['save_val'].append(eval_loss(model, 'val', CHECK_ITERS))
-                log['save_linf'].append(linf); log['save_linf_delta'].append(linf_delta); log['save_norm'].append(norm); log['save_moved'].append(moved)
-                resid, ent = internals(model, XE); log['save_resid'].append(resid); log['save_attn_ent'].append(ent)
-                while j < len(LOSS_GRID) and tl <= LOSS_GRID[j]:
-                    if keep_weights and LOSS_GRID[j] in WEIGHT_LOSSES:
-                        weights[LOSS_GRID[j]] = keep(LOSS_GRID[j] in STATE_LOSSES)
-                    log['grid_save'][j] = len(logps) - 1; j += 1
+            crossed = []
+            while j < len(LOSS_GRID) and tl <= LOSS_GRID[j]: crossed.append(j); j += 1
+            # each target crossed now is matched to the nearer of this check and the previous one, so a save is at
+            # most half a check from its target (plan, matching); weights are swapped in place and restored exactly
+            early = [k for k in crossed if prev and abs(prev['tl'] - LOSS_GRID[k]) < abs(tl - LOSS_GRID[k])]
+            late = [k for k in crossed if k not in early]
+            if early:
+                now = {n: v.clone() for n, v in model.state_dict().items()}
+                model.load_state_dict(prev['state']); record(prev['it'], prev['tl'], early, prev['idx']); model.load_state_dict(now)
+            idx = record(it, tl, late) if late or it in STEP_SAVES else None
+            prev = dict(it=it, tl=tl, idx=idx, state={n: v.clone() for n, v in model.state_dict().items()})
             model.train()
         # once the last loss target is passed nothing more is saved; 200 further steps show validation loss turning
         if it == steps or (save_logp and j == len(LOSS_GRID) and it >= log['save_step'][-1] + 200): break
@@ -330,7 +351,7 @@ def run(name, lr, seed, steps, adam_lr=None, save_logp=True, stop_at=None, sharp
         for o in opts: o.step()
         if measure: log['sharp'].append(dict(step=it, **step_curvature(model, x, y, old, *batch('train', BS, g2),
                                                                         plain_step(model, opts) if name != 'sgd' else None)))
-    if keep_weights: weights['final'] = keep(True)
+    if keep_weights: weights['final'] = keep(it, True)
     log['seconds'] = time.time() - t0
     print(f'{name} lr={lr} seed={seed} train {log["train"][-1]:.3f} val {log["val"][-1]:.3f} saves {len(logps)} '
           f'reached {log["reached"]} {"DIVERGED " if log["diverged"] else ""}time {time.time()-t0:.0f}s', flush=True)
@@ -355,14 +376,18 @@ def ranked_lrs(name, adam_lr=None):
     # rates ordered by steps needed to reach SWEEP_TARGET; rates that never reach it come last, by final loss.
     # like kunstner et al. 2023 this tunes on training loss because the question is optimizer behavior, not
     # generalization, but on speed to a fixed loss since the step budgets differ
-    res = []
+    res, logs = [], {}
     for lr in SWEEP[name]:
-        log = cached_run(f'{OUT}/lrsweep_{name}_lr{lr}', name, lr, SWEEP_SEED, SWEEP_STEPS[name], adam_lr=adam_lr,
-                         save_logp=False, stop_at=SWEEP_TARGET)
+        log = logs[lr] = cached_run(f'{OUT}/lrsweep_{name}_lr{lr}', name, lr, SWEEP_SEED, SWEEP_STEPS[name], adam_lr=adam_lr,
+                                    save_logp=False, stop_at=SWEEP_STOP)
         last = log['train'][-1] if not log['diverged'] else float('inf')
         res.append((log['reached'] if log['reached'] is not None else float('inf'), last, lr))
     res.sort()
     print('sweep', name, '(steps to reach target, last loss, lr)', res, flush=True)
+    for t in SWEEP_CHECKS:   # sensitivity check only: which rate would be fastest at another target
+        steps_to = {lr: next((it for it, l in log['check'] if l <= t), float('inf')) for lr, log in logs.items()}
+        best = min(steps_to, key=steps_to.get) if min(steps_to.values()) < float('inf') else None
+        print(f'  fastest to {t}: lr {best}  steps {steps_to}', flush=True)
     # one sweep seed cannot separate rates within 10% of each other, so a near tie goes to the smaller rate,
     # whose loss falls less per step and is therefore matched more precisely
     if math.isfinite(res[1][0]) and res[1][0] <= 1.1 * res[0][0] and res[1][2] < res[0][2]: res[0], res[1] = res[1], res[0]
@@ -395,6 +420,11 @@ def main():
     for seed in SEEDS_LR2:
         cached_run(f'{OUT}/muonemb_lr{lrs["muon"]["best"]}_seed{seed}', 'muon', lrs['muon']['best'], seed, STEPS['muon'],
                    adam_lr=EMB_FACTOR * lrs['adam']['best'], sharp=seed < 3)
+    # muon remembers about 20 steps (momentum 0.95) and sgd and adam about 10 (0.9); this arm separates memory
+    # length from orthogonalization
+    for seed in SEEDS_LR2:
+        cached_run(f'{OUT}/muonmom09_lr{lrs["muon"]["best"]}_seed{seed}', 'muon', lrs['muon']['best'], seed, STEPS['muon'],
+                   adam_lr=lrs['adam']['best'], sharp=seed < 3, muon_mom=0.9)
     main_runs('best', SEEDS[8:]); main_runs('second', SEEDS_LR2[4:])
 
 if __name__ == '__main__': main()

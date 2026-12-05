@@ -16,16 +16,18 @@ LRS = json.load(open(f'{OUT}/lrs.json'))
 DEVICE = 'cuda' if torch.cuda.is_available() else 'cpu'
 x = np.array(LOSS_GRID); T = len(x)
 
+# muon arms at the picked rate: embeddings and output layer at 3 times adam's rate, and momentum 0.9
+ARMS = {'emb': 'muonemb', 'mom09': 'muonmom09'}
 def load(o, which, s):
-    path = f'{OUT}/{o}_lr{LRS[o][which]}_seed{s}'
+    path = f'{OUT}/{ARMS[which]}_lr{LRS[o]["best"]}_seed{s}' if which in ARMS else f'{OUT}/{o}_lr{LRS[o][which]}_seed{s}'
     if not os.path.exists(path + '.json'): return None
     log = json.load(open(path + '.json'))
     if log['diverged']: print('skipping diverged run', path); return None
     return log, torch.load(path + '_logprobs.pt', weights_only=True)[:, :16].clone()   # the 16 val windows; 4 train windows follow
 
 # a run is keyed (optimizer, 'best' or 'second', seed); missing runs are skipped so partial results can be plotted
-runs = {(o, w, s): r for o in OPTS for w, seeds in [('best', SEEDS), ('second', SEEDS_LR2)] for s in seeds
-        if (r := load(o, w, s)) is not None}
+runs = {(o, w, s): r for o in OPTS for w, seeds in [('best', SEEDS), ('second', SEEDS_LR2)] + [(a, SEEDS_LR2) for a in ARMS if o == 'muon']
+        for s in seeds if (r := load(o, w, s)) is not None}
 keys = list(runs); R = len(keys)
 def group(o, w, seeds): return [keys.index((o, w, s)) for s in seeds]
 def common(*ows): return sorted(set.intersection(*[{k[2] for k in keys if k[:2] == ow} for ow in ows]))
@@ -173,3 +175,26 @@ for key in res:
         if not row: continue
         print(f'  loss {x[j]:.2f}  ' + ' '.join(row) + '  lr ' + ' '.join(f'{o[0]}={r["excess"][j]:+.4f}' for o, r in c['lr'].items())
               + '  one run 0.02 on ' + ' '.join(f'{o[0]}={mean_runs(step[key], o)[j]:.4f}' for o in OPTS))
+
+# muon arms (ANALYSIS_PLAN.md, momentum control and slow embeddings): how far the arm is from plain muon, and whether
+# the excess of muon over another optimizer shrinks when the arm replaces plain muon; same seeds, shared targets
+def se_jack(d, n): return np.sqrt((n - 1) / n * ((d - d.mean()) ** 2).sum())
+for arm in ARMS:
+    s2 = common(*[(o, 'best') for o in OPTS], ('muon', arm)); n = len(s2)
+    if n < 3: continue
+    a = compare(D['js'], group('muon', 'best', s2), group('muon', arm, s2))
+    print(f'{ARMS[arm]} ({n} seeds): excess against plain muon {a["mean"]:+.4f} over {a["in_range"].sum()} targets '
+          f'(jackknife se {se_jack(a["jack"][:, a["in_range"]].mean(1), n):.4f})')
+    for o in ['adam', 'sgd']:
+        b = compare(D['js'], group(o, 'best', s2), group('muon', 'best', s2)); c = compare(D['js'], group(o, 'best', s2), group('muon', arm, s2))
+        both = b['in_range'] & c['in_range']; plain, with_arm = b['excess'][both].mean(), c['excess'][both].mean()
+        print(f'  {o} vs muon {plain:+.4f}, {o} vs {ARMS[arm]} {with_arm:+.4f}: drop {plain - with_arm:+.4f} = {(plain - with_arm) / plain:+.0%} '
+              f'(jackknife se {se_jack((b["jack"] - c["jack"])[:, both].mean(1), n):.4f}, {both.sum()} shared targets)')
+    # movement of embeddings and output layer since the start, arm over plain muon, at matched losses in RANGE
+    ratio = {}
+    for seed in s2:
+        r1, r2 = keys.index(('muon', 'best', seed)), keys.index(('muon', arm, seed))
+        for j in np.flatnonzero((save[r1] >= 0) & (save[r2] >= 0) & (x <= RANGE[0]) & (x >= RANGE[1])):
+            m1, m2 = runs[keys[r1]][0]['save_moved'][save[r1, j]], runs[keys[r2]][0]['save_moved'][save[r2, j]]
+            for k in m1: ratio.setdefault(k, []).append(m2[k] / m1[k])
+    print('  moved since start, arm / plain muon: ' + ' '.join(f'{k}={np.mean(v):.2f}' for k, v in ratio.items()))
