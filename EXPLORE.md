@@ -226,3 +226,21 @@ Readings, fixed now:
 - A rate whose loss is above 4.0 after step 20 or not finite is reported as unstable and not read.
 
 Guess: 85% the first reading, 10% partial, 5% the second.
+
+Result (2026-12-04, job 31682646, 25 runs, `local/analysis/staircase/ns0.out`). Mean over 5 seeds:
+
+| rate | U (lowest, highest seed) | O | loss after step 1, 10, 20, 100 |
+|---|---|---|---|
+| 0.1 | 0.0045 (0.0031, 0.0055) | -0.026 | 3.63, 3.36, 3.33, 3.07 |
+| 0.2 | 0.0060 (0.0044, 0.0100) | -0.038 | 3.64, 3.38, 3.33, 3.06 |
+| 0.4 | 0.0097 (0.0056, 0.0174) | -0.043 | 3.66, 3.40, 3.33, 3.08 |
+| 0.6 | 0.0060 (0.0035, 0.0073) | -0.045 | 3.67, 3.37, 3.32, 3.13 |
+| 1.0 | 0.0070 (0.0053, 0.0084) | -0.053 | 3.74, 3.38, 3.33, 3.17 |
+
+Reading: the first one. U is below 0.03 and O below 0.1 at every rate, in every seed (highest U 0.0174). No rate is
+unstable. At rate 0.6, where the update has plain Muon's Frobenius length, the arm passes within 0.006 of the unigram
+model, where plain Muon stays 0.095 away. Step length alone does not remove the unigram stage.
+
+What this does not show: the arm is far slower in loss at every rate (3.06 to 3.17 after 100 steps, plain Muon 2.65
+after 10), and no rate brings its loss after step 1 (3.63 to 3.74) near plain Muon's 3.36. So flattening is separated
+from step length but not from training speed. The runs stop at step 100, so nothing is known past loss 3.0.
