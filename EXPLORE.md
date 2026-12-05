@@ -246,3 +246,44 @@ after 10), and no rate brings its loss after step 1 (3.63 to 3.74) near plain Mu
 from step length but not from training speed. The runs stop at step 100, so nothing is known past loss 3.0.
 
 Correction: sqrt(384) is the norm of a fully flattened update. Plain Muon with 5 Newton Schulz steps falls short of it, so rate 0.6 is an upper bound on the matching rate, and the rates 0.1 to 1.0 bracket the true one. The reading does not change.
+
+# Muon with 1 to 4 flattening steps (written before the run, 2026-12-04)
+
+Why: flattening has only been tested all or nothing (0 or 5 Newton Schulz steps). With 0 steps the unigram stage is
+there at every step length (section above); with 5 it is gone. If the stage fades gradually as steps are added, that
+ties it to the amount of flattening more firmly than one on/off contrast.
+
+Run (`ns_dose.py`): Muon at rate 0.03 with 1, 2, 3 and 4 Newton Schulz steps, seeds 0 to 4, 100 steps, predictions
+saved at steps 0 to 20 and every 5 to 100. Nothing else changes. Compared with 0 steps (rate 0.03, 10 seeds, and the
+long step runs) and 5 steps (plain Muon, 10 seeds).
+
+Numbers, per step count, mean over 5 seeds with lowest and highest seed:
+- U = closest approach to the unigram model in steps 0 to 20 (0 steps: 0.0085; 5 steps: 0.095).
+- B = bigram coefficient after step 1 from `coef.py` (0 steps at long rates: -0.04 to -0.06; 5 steps: 0.26).
+- F = how flat the first update is: stable rank of the update at step 1, averaged over hidden matrices, from the
+  saved spectra. Loss after steps 1, 10, 20 as the speed reading.
+
+Readings, fixed now:
+- Graded: U and B both rise with the step count without a reversal larger than the seed range, and at least one of
+  1 to 4 steps sits strictly between the 0 and 5 step values with no seed overlap on either side. Then the stage
+  fades with the amount of flattening.
+- Switch: U at 1 step is already at or above 0.08. Then any flattening removes the stage, and "amount" is not shown.
+- No pattern: a reversal larger than the seed range. Report the numbers, no sentence about amount.
+- In every case speed also rises with the step count, so this run cannot separate flattening from speed. It can
+  only show whether the stage tracks the dose.
+- A run with loss above 4.0 after step 20 or not finite is unstable and not read.
+
+Guess: one Newton Schulz step multiplies small singular values by about 3.4, so even 1 step flattens a lot.
+U about 0.02 to 0.04 at 1 step, 0.05 to 0.07 at 2, 0.08 or more at 3 and 4. Graded 55%, switch 35%, no pattern 10%.
+
+Changes after a design review (GPT, before the run), which replace the readings above where they differ:
+- The step count also changes the update length, and the long step result rules out length alone only at 0 steps.
+  Matching the length per matrix needs a change to `train.py`, so each step count is instead run at rates 0.01, 0.03
+  and 0.1 (60 runs). A reading counts only if it holds at all 3 rates.
+- All comparisons use seeds 0 to 4, including the 0 step arm at 0.03 and plain Muon.
+- Switch is checked first: mean U at 1 step at or above 0.08 at rate 0.03.
+- Graded, if not Switch: mean U and mean B are both ordered 1 < 2 < 3 < 4 at each rate, and a sign test over the 15
+  seed and rate pairs of U(4) minus U(1) is positive in at least 13. Anything else is inconclusive.
+- Also reported: update norm and stable rank at step 1, the overlap from `coef.py`, losses, and any unstable run.
+- Not licensed in any outcome: flattening as a cause separate from speed. Switch means 1 step is enough for the
+  threshold, not that any flattening is.
