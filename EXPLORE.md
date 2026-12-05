@@ -287,3 +287,50 @@ Changes after a design review (GPT, before the run), which replace the readings 
 - Also reported: update norm and stable rank at step 1, the overlap from `coef.py`, losses, and any unstable run.
 - Not licensed in any outcome: flattening as a cause separate from speed. Switch means 1 step is enough for the
   threshold, not that any flattening is.
+
+# Flat Muon slowed to the speed of the arm without flattening (written before the run, 2026-12-04)
+
+Design from a full reading of the project documents and prior work, then a GPT review. A one step replay was
+considered and rejected by the review (one update at the start does not speak to the stage or the later gap).
+Sources cited below by short names: ARMS = local/analysis/r4/arms/arms.out, RF = local/paper/src/results_full.tex,
+PK = local/paper/PARKED.md, LOG = run logs.
+
+
+Question. When a flat arm needs as many steps as the raw arm, does it still miss the unigram stage and still differ from Adam between loss 2.30 and 1.80?
+
+Intervention. No change to `train.py`. A launch script that calls `cached_run(..., 'muon', lr, seed, 8000, adam_lr=0.0003, sharp=True, keep_weights=True)` with a hidden rate far below 0.003.
+- Pilot on seed 100: rates 0.0003, 0.0005, 0.001, 0.002, sweep mode (`save_logp=False, stop_at=1.4`), 4,000 steps at most.
+- Pick, fixed now: the rate whose steps to loss 1.5 are nearest 730, the raw arm's number on seed 100 (LOG. Muon needs 180, the slow arm's rate 340, Adam 660, PK:39-45). Accept if its steps to 2.2 and 1.8 are within 25% of the raw arm's. If none is, run the nearest and report "speed not matched".
+- Then seeds 0 to 9 at the picked rate, with all the usual saves.
+
+Measured, with `arms.py` unchanged. Excess to Adam over the SGD and Adam excess (Q), excess to the raw arm over Adam's excess to Muon, both over loss 2.30 to 1.80 and the four bands. U, a_2 after step 1, the overlap. Steps to each loss and token embedding movement, to confirm the match.
+
+Cost. Pilot 4 runs of at most 260 s, 17 minutes. Main: 10 runs of 320 to 440 s if as long as the raw arm, 55 to 75 minutes. About 1.5 GPU hours.
+
+Confounds. Removes: step count, and with it data seen, and the lag of the Adam part (to be confirmed by `save_moved`). The slow arm changed hidden rate, step count and embedding lag together (RF:125); C3 fixes the last two against the raw arm. Leaves: the hidden rate itself. In the flat family rate and speed are one knob. The hidden matrices move very little per step, so the Adam part does more of the early work. Step length is not matched and cannot be, since two updates equal in shape and length are the same update.
+
+Predictions.
+- Q. Each halving so far kept about 0.81 of the excess (ARMS:2,9: 0.814 at half, 0.522 at a tenth). Carried to a rate near 0.0005 that gives 0.29 of Muon's excess, Q about 1.1 (plain Muon 3.74, raw arm 0.23, ARMS:24,36). Q at or above 0.75: 50%. Q at or below 0.4: 20%. Between: 30%.
+- U. 0.095, 0.082, 0.054 at rates 0.03, 0.015, 0.003. Carried on, about 0.02. U below 0.03: 55%. U at or above 0.05: 15%. Between: 30%.
+
+Decision rules, fixed now.
+- Q at or above 0.75 and excess to the raw arm at or above 0.25 of Adam's excess to Muon: at the raw arm's speed a flat arm still predicts differently. Shape matters apart from speed and data seen.
+- Q at or below 0.4: at matched speed the later gap is gone. The paper says the gap goes with Muon's speed, and flattening is how Muon gets that speed.
+- Between: partial, numbers only.
+- U below 0.03: the unigram stage returns in a flat arm once it is slow. Then "no unigram stage" is a property of flat and fast together. U at or above 0.05: the stage stays away at matched speed. U between: partial.
+- Q at or above 0.75 but excess to the raw arm below 0.25 of Adam's excess to Muon: partial.
+- If speed is not matched within 25%, only "partial" can be read.
+
+Paper sentence. First rule: "Slowed to the step count of the arm without Newton Schulz steps, Muon still has an excess to Adam of Q times the SGD and Adam excess." Second: "Slowed to that step count, Muon's excess to Adam falls to Q, so we attribute the gap to speed and not to flattening alone."
+
+What could go wrong. No rate in the grid matches. At very low hidden rates the run may behave like training the embeddings and output layer alone. A fast Muon run thinned the matched targets in the pilot (0.009 to 0.011 nats per step near loss 2.2 at rate 0.01, `local/review/round3_launch/SUMMARY.md`:5). A slow arm is the easy case for matching. One more arm of numbers to verify.
+
+
+Changes after the GPT review, fixed before the run:
+- The step match is checked on the analysis seeds across loss 2.30 to 1.80, not only on the pilot seed. If it
+  fails there, only "partial" can be read.
+- Early loss per step (steps 1 to 20) is compared with the arm without flattening before U is interpreted.
+- Paired seed uncertainty is reported, and how far the Adam trained parameters moved.
+- Not licensed: a high Q challenges an explanation by step count alone, not every effect of rate. A low Q does
+  not prove that speed carries the gap. In between establishes neither.
+- Script: . The arm without flattening is called the raw arm above.
