@@ -123,7 +123,7 @@ def excess_panel(a, key, title):
     for (o1, o2), c in res[key]['opt'].items():
         line, = a.plot(x, c['excess'], lw=1.5, color=PAIR_COLOR[o1, o2], label=f'{NAME[o1]} vs {NAME[o2]}')
         a.fill_between(x, c['excess'] - 2 * c['se'], c['excess'] + 2 * c['se'], color=line.get_color(), alpha=0.2, lw=0)
-    for o, c in res[key]['lr'].items(): a.plot(x, c['excess'], color=COLOR[o], ls=':', lw=1.2, label=f'{NAME[o]}, rate halved')
+    for o, c in res[key]['lr'].items(): a.plot(x, c['excess'], color=COLOR[o], ls=':', lw=1.2, label=f'{NAME[o]}: full rate against half rate')
     a.set(title=title, xlabel='training loss (models compared at the same loss)'); a.invert_xaxis()
 
 # main figure: how fast each optimizer trains, and how far apart their predictions are at the same loss
@@ -135,7 +135,7 @@ for k in keys:
 ax[0].set(xscale='log', xlabel='training step (log scale)', ylabel='training loss (nats)', title='(a) Training loss, 10 seeds per optimizer'); ax[0].legend(frameon=False)
 excess_panel(ax[1], 'js', '(b) Excess JS between optimizers (nats)')
 # the bigram plateau, referred to throughout the write up
-ax[0].axhline(2.5, color='gray', ls='--', lw=0.7); ax[0].text(1.2, 2.3, 'plateau (bigram stage)', fontsize=7, color='gray', va='top')
+ax[0].axhline(2.5, color='gray', ls='--', lw=0.7); ax[0].text(1.2, 2.3, 'plateau', fontsize=7, color='gray', va='top')
 ax[1].axvline(2.5, color='gray', ls='--', lw=0.7); ax[1].text(2.48, ax[1].get_ylim()[1] * 0.95, 'plateau', fontsize=7, color='gray', ha='right', va='top')
 fig.legend(*ax[1].get_legend_handles_labels(), loc='lower right', ncol=3, frameon=False, bbox_to_anchor=(1, 0))
 plt.tight_layout(pad=0.4, rect=(0, 0.11, 1, 1)); plt.savefig(f'{OUT}/figure.pdf'); plt.savefig(f'{OUT}/figure.png', dpi=300); plt.close()
