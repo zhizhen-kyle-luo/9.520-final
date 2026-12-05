@@ -138,3 +138,111 @@ No claim is attached to the following. SGD minus Adam on seeds 5 to 9 is near ze
 signs, negative in 4 of 5 for (iii), and positive in 5 of 5 for (iv) with mean +.086. The Muon arms at half rate,
 with embeddings at 3 times the rate, and at momentum 0.9 show the same signs as plain Muon for (i) to (iv) in all
 of seeds 0 to 5 (`tokens_seeds0-5.out`). The half rate arm is smaller in size for (i), about -.07 against -.11.
+
+# Muon at a tenth of its hidden rate (written before the run, 2026-11-24)
+
+Arm `muonslow`: Muon with the hidden matrix rate at 0.003 (a tenth of the pick), its AdamW part unchanged at 0.0003,
+seeds 0 to 9, compared with the existing main runs at matched training loss (`compare()` of `plot_results.py`, pairs of
+different seeds, jackknife over seeds). Design and reviews: `local/analysis/r4/`.
+
+Numbers, each over loss 2.30 to 1.80 and also in the bands 2.60 to 2.40, 2.30 to 2.12, 2.10 to 1.80, 1.80 to 1.50:
+1. R = excess(arm, Adam) / excess(Muon, Adam), and the same against SGD. Excess behaves like a squared distance, so
+   the share of the distance that remains, the square root of R, is reported next to it.
+2. Q = excess(arm, Adam) / excess(SGD, Adam). It is about 4 for plain Muon.
+3. Steps to each loss, arm over plain Muon, and embedding movement since the start (`save_moved`), arm over plain Muon
+   and over Adam, at loss 2.2 and 1.3. The embedding lag is measured, not assumed.
+4. Weight norms of the hidden matrices, arm over plain Muon.
+5. The three n-gram markers of items 14 to 16: closest approach to the unigram model in the first 20 steps, distance to
+   the bigram model at the plateau, JS to the trigram model at loss 2.0.
+6. Singular values of the momentum buffer and of the applied update at every save (new in this arm).
+
+Prediction: R between 0.35 and 0.7 (from 0.814 at half rate, extended to a tenth); Q between 1.4 and 2.8.
+Readings, fixed now:
+- R at or above 0.5: most of the gap remains at a tenth of the rate. Muon stays the odd one out.
+- R below 0.5: most of the gap goes away at a tenth of the rate. The headline must say the Muon gap depends strongly
+  on its rate, and every claim is scoped to the tuned rate.
+- Q at or below 1: at a tenth of the rate Muon is no further from Adam than SGD is. The headline becomes "the Muon
+  gap is mainly a rate effect".
+- In every case R is the joint effect of the lower rate, 2 to 3 times more steps and a smaller embedding lag. The
+  arm cannot split them, so no sentence says a share of the gap "is set by the rate". No outcome supports a stability
+  claim.
+- Marker 5: if the arm shows a unigram stage like SGD and Adam, the "no unigram stage" result is about step size,
+  not about orthogonalization, and the preconditioner interpretation is dropped.
+
+# Muon without flattening (written before the run, 2026-11-24)
+
+Arm `muonns0`: the same Muon (momentum 0.95, per matrix normalization, Q K V split, shape factor, AdamW part at
+0.0003) with zero Newton Schulz steps, so each update is the momentum normalized per matrix and its singular values
+are not flattened. Its rate is the fastest to training loss 1.5 on seed 100 from 0.01, 0.03, 0.1, 0.3, 1.0, 3.0, then
+seeds 0 to 9. Question: is the flattening of singular values what makes Muon a different predictor?
+
+Numbers, with the same script, loss bands and units as the slow arm:
+- E = excess(Adam, Muon), the gap the arm is measured against.
+- A = excess(arm, Muon): how far the arm is from Muon.
+- Qn = excess(arm, Adam) / excess(SGD, Adam): how far the arm is from Adam, in units of the SGD and Adam gap.
+- Steps to each loss, arm over plain Muon and over the slow arm, and the embedding movement, as for the slow arm.
+- The three n-gram markers and the buffer and update spectra, as for the slow arm.
+
+Readings, fixed now:
+- Qn at or below 1.5 and A at or above 0.75 E: without flattening Muon predicts like SGD and Adam. The flattening is
+  what makes Muon different, directly or through the speed it gives.
+- Qn at or above 3 (plain Muon is about 4): Muon stays different without flattening. Its difference comes from the
+  rest of the recipe (per matrix normalization, momentum 0.95, the split with Adam).
+- Anything between: partial. Report A, Qn and the markers, with no causal sentence.
+- Speed: if the arm needs about as many steps as the slow arm, the two arms differ mainly in flattening at similar
+  speed, and their difference is read directly. If the arm is much slower than the slow arm, say "flattening,
+  directly or through speed".
+- If no rate reaches loss 1.5 within the sweep budget, the arm is reported as "does not train in this budget" and
+  nothing else is read from it.
+- If the arm shows a unigram stage and plain Muon does not, the "no unigram stage" result comes from flattening.
+
+# Muon without flattening at longer steps (written before the run, 2026-12-04)
+
+Why: the `muonns0` arm ran at rate 0.03, like plain Muon. But its update has Frobenius norm 1 per matrix and plain
+Muon's about sqrt(384), so its steps were about 20 times shorter. That arm therefore changed flattening and step
+length together, and "the unigram stage returns without flattening" could be step length alone.
+
+Run (`ns0_long.py`): the same arm at rates 0.1, 0.2, 0.4, 0.6 and 1.0, seeds 0 to 4, 100 steps, predictions saved at
+steps 0 to 20 and every 5 to 100. Rate 0.6 matches plain Muon's Frobenius step length (0.03 x sqrt(384)); the others
+bracket it. Nothing else changes.
+
+Already known when this was written: the rate sweep on seed 100 logged the loss only. At rates 0.3 and 1.0 the arm
+was at loss 3.38 and 3.40 after 10 steps and still above 3.2 after 70, where plain Muon was at 2.65 after 10. So
+longer steps without flattening were not faster. No predictions were saved, so the unigram stage was not measured.
+
+Numbers, per rate, mean over the 5 seeds:
+- U = closest approach to the unigram model in steps 0 to 20 (JS, as for the other arms: plain Muon 0.095, Adam
+  0.008, SGD 0.016, the arm at 0.03: 0.009).
+- O = overlap of the unigram and bigram steps from `local/analysis/staircase/coef.py` (plain Muon 0.185, SGD 0.010,
+  Adam -0.003).
+- Loss after steps 1, 10 and 20, against plain Muon's 3.36 after step 1.
+
+Readings, fixed now:
+- U below 0.03 and O below 0.1 at every rate from 0.2 to 1.0: step length does not remove the unigram stage.
+  Flattening does.
+- U at or above 0.08 at the rate whose loss after step 1 is nearest plain Muon's: step length alone removes the
+  stage. The flattening claim is withdrawn.
+- U rising with the rate but below 0.08: partial. Report the numbers, no causal sentence.
+- A rate whose loss is above 4.0 after step 20 or not finite is reported as unstable and not read.
+
+Guess: 85% the first reading, 10% partial, 5% the second.
+
+Result (2026-12-04, job 31682646, 25 runs, `local/analysis/staircase/ns0.out`). Mean over 5 seeds:
+
+| rate | U (lowest, highest seed) | O | loss after step 1, 10, 20, 100 |
+|---|---|---|---|
+| 0.1 | 0.0045 (0.0031, 0.0055) | -0.026 | 3.63, 3.36, 3.33, 3.07 |
+| 0.2 | 0.0060 (0.0044, 0.0100) | -0.038 | 3.64, 3.38, 3.33, 3.06 |
+| 0.4 | 0.0097 (0.0056, 0.0174) | -0.043 | 3.66, 3.40, 3.33, 3.08 |
+| 0.6 | 0.0060 (0.0035, 0.0073) | -0.045 | 3.67, 3.37, 3.32, 3.13 |
+| 1.0 | 0.0070 (0.0053, 0.0084) | -0.053 | 3.74, 3.38, 3.33, 3.17 |
+
+Reading: the first one. U is below 0.03 and O below 0.1 at every rate, in every seed (highest U 0.0174). No rate is
+unstable. At rate 0.6, where the update has plain Muon's Frobenius length, the arm passes within 0.006 of the unigram
+model, where plain Muon stays 0.095 away. Step length alone does not remove the unigram stage.
+
+What this does not show: the arm is far slower in loss at every rate (3.06 to 3.17 after 100 steps, plain Muon 2.65
+after 10), and no rate brings its loss after step 1 (3.63 to 3.74) near plain Muon's 3.36. So flattening is separated
+from step length but not from training speed. The runs stop at step 100, so nothing is known past loss 3.0.
+
+Correction: sqrt(384) is the norm of a fully flattened update. Plain Muon with 5 Newton Schulz steps falls short of it, so rate 0.6 is an upper bound on the matching rate, and the rates 0.1 to 1.0 bracket the true one. The reading does not change.
