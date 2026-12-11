@@ -123,7 +123,7 @@ def excess_panel(a, key, title):
     for (o1, o2), c in res[key]['opt'].items():
         line, = a.plot(x, c['excess'], lw=1.5, color=PAIR_COLOR[o1, o2], label=f'{NAME[o1]} vs {NAME[o2]}')
         a.fill_between(x, c['excess'] - 2 * c['se'], c['excess'] + 2 * c['se'], color=line.get_color(), alpha=0.2, lw=0)
-    for o, c in res[key]['lr'].items(): a.plot(x, c['excess'], color=COLOR[o], ls=':', lw=1.2, label=f'{NAME[o]}: full rate against half rate')
+    for o, c in res[key]['lr'].items(): a.plot(x, c['excess'], color=COLOR[o], ls=':', lw=1.2, label=f'{NAME[o]}: full against half rate')
     a.set(title=title, xlabel='training loss (models compared at the same loss)'); a.invert_xaxis()
 
 # main figure: how fast each optimizer trains, and how far apart their predictions are at the same loss
