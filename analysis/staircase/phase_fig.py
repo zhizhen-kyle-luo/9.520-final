@@ -8,7 +8,7 @@ import numpy as np
 import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '../..'))
 CACHE = f'{ROOT}/analysis/out/phase_paths.npz'
-PANELS = [('sgd', 'SGD'), ('adam', 'Adam'), ('muon', 'plain Muon'), ('muon2', 'Muon, half rate'),
+PANELS = [('sgd', 'SGD'), ('adam', 'Adam'), ('muon', 'Muon'), ('muon2', 'Muon, half rate'),
           ('ns0_0.6', 'Muon without Newton Schulz\niterations (rate 0.6)')]
 
 if not os.path.exists(CACHE):

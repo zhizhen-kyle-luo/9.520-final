@@ -7,7 +7,7 @@ import numpy as np
 import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
 import matplotlib.patheffects as pe
 
-ARMS = [('sgd', 'SGD', '#1f77b4'), ('adam', 'Adam', '#ff7f0e'), ('muon', 'plain Muon', '#2ca02c')]
+ARMS = [('sgd', 'SGD', '#1f77b4'), ('adam', 'Adam', '#ff7f0e'), ('muon', 'Muon', '#2ca02c')]
 
 def mean_path(arm):
     """saves differ across seeds after step 20, so the mean uses the save steps all 10 seeds share, uncut"""
