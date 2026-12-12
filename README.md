@@ -7,14 +7,11 @@ learns both together.
 
 **Paper: [46_final_KyleLuo.pdf](46_final_KyleLuo.pdf)**
 
-**Colab: [experiments.ipynb](https://colab.research.google.com/github/zhizhen-kyle-luo/9.520-final/blob/main/experiments.ipynb)**
-runs a small experiment (the 100 step runs) and the full experiment. It needs a GPU runtime.
-
 ## Structure
 
 ```
 46_final_KyleLuo.pdf   the paper
-experiments.ipynb      Colab notebook that runs the experiments and the analysis
+experiments.ipynb      notebook that runs the experiments and the analysis
 train.py               model, optimizers and the main runs (SGD, Adam, Muon and the Muon variants)
 slow_flat.py           slowed Muon
 ns0_long.py            Muon without Newton Schulz iterations at longer steps (100 steps)
